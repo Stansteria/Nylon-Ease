@@ -33,7 +33,7 @@ import java.util.Random;
  * <p>Layers, back to front: a solid light-purple tinted fill (nearly flat,
  * only a whisper brighter at the top — v0.5 removed the white centre), a
  * faint top specular sheen, an inner glow, a hairline edge whose left side
- * fringes cyan and whose right side fringes magenta (chromatic dispersion),
+ * has a clean white rim (chromatic fringe removed in v0.12),
  * and a press highlight that follows the finger.</p>
  *
  * <p><b>No shadows, anywhere (v0.5).</b> The user asked for every floating
@@ -95,7 +95,7 @@ public final class Glass {
      * Bubble-capsule liquid glass (v0.10, after the user's reference
      * photo of translucent chat bubbles): milky translucent fill you
      * can see the ground through, a bright specular band hugging the
-     * top edge, a luminous rim with chromatic fringe, inner glow
+     * top edge, a luminous clean rim, inner glow
      * rising from the bottom (refraction), and a soft coloured
      * shadow underneath so the capsule floats. Used for the tab bar,
      * its selected capsule and pill buttons. (Cards keep the flat
@@ -449,7 +449,7 @@ public final class Glass {
             shapePath.addRoundRect(surface, rad, rad, Path.Direction.CW);
 
             // Left perimeter (corners + side only; the straight top/bottom
-            // edges keep the neutral hairline so dispersion reads as fringe).
+            // edges keep the neutral hairline).
             leftEdgePath.reset();
             leftEdgePath.moveTo(l + rad, t);
             leftEdgePath.arcTo(new RectF(l, t, l + 2 * rad, t + 2 * rad), -90f, -90f);
@@ -554,21 +554,9 @@ public final class Glass {
             }
             canvas.restore();
 
-            // Chromatic dispersion fringe: cyan left, magenta right.
-            dispersionPaint.setStrokeWidth(dp(1.1f));
-            dispersionPaint.setShader(null);
-            canvas.save();
-            canvas.translate(-dp(0.8f), 0f);
-            dispersionPaint.setColor(Color.argb(strong ? 66 : 48, 94, 224, 210));
-            dispersionPaint.setAlpha(Math.round(alpha * (strong ? 66 : 48) / 255f));
-            canvas.drawPath(leftEdgePath, dispersionPaint);
-            canvas.restore();
-            canvas.save();
-            canvas.translate(dp(0.8f), 0f);
-            dispersionPaint.setColor(Color.argb(strong ? 58 : 42, 240, 120, 190));
-            dispersionPaint.setAlpha(Math.round(alpha * (strong ? 58 : 42) / 255f));
-            canvas.drawPath(rightEdgePath, dispersionPaint);
-            canvas.restore();
+            // v0.12: no chromatic fringe — user asked for the
+            // blue/red bits on the sides to go. Clean white /
+            // light-purple rim only.
 
             // Hairline edge + inner highlight stroke.
             edgePaint.setStrokeWidth(dp(1f));
@@ -974,16 +962,12 @@ public final class Glass {
             // Bottom refraction line (light bending through the base).
             paint.setStrokeWidth(dp(2f));
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(Color.argb(Math.round(120 * a), 196, 226, 250));
+            paint.setColor(Color.argb(Math.round(120 * a), 236, 228, 250));
             tmp.set(surface.left + dp(1), surface.top + dp(1),
                     surface.right - dp(1), surface.bottom - dp(1));
             canvas.drawArc(tmp, 25f, 130f, false, paint);
-            // Chromatic fringe on the curved ends.
-            paint.setStrokeWidth(dp(1.1f));
-            paint.setColor(Color.argb(Math.round(88 * a), 94, 224, 210));
-            canvas.drawArc(tmp, 130f, 100f, false, paint);
-            paint.setColor(Color.argb(Math.round(80 * a), 240, 120, 190));
-            canvas.drawArc(tmp, -50f, 100f, false, paint);
+            // v0.12: chromatic fringe on the curved ends removed
+            // (blue/red bits) — clean rim only.
             paint.setStyle(Paint.Style.FILL);
         }
 

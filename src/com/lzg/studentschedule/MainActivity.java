@@ -264,10 +264,15 @@ public class MainActivity extends Activity {
         tabBar.setLayoutParams(barLp);
 
         tabIndicator = new View(this);
-        // Selected capsule: deeper purple bubble, convex highlight;
-        // black bold label on top stays readable.
-        tabIndicator.setBackground(Glass.bubble(this,
-                Color.rgb(198, 176, 240), true));
+        // v0.11: no blue/purple ellipse inside the translucent
+        // floating bar (user: too busy). The selected tab is
+        // marked only by a small deep-purple dot under its label,
+        // the bold scaled-up label and the skateboarding Nylon.
+        android.graphics.drawable.GradientDrawable dot =
+                new android.graphics.drawable.GradientDrawable();
+        dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        dot.setColor(Theme.PURPLE);
+        tabIndicator.setBackground(dot);
         tabIndicator.setElevation(0f);
         tabBar.addView(tabIndicator,
                 new FrameLayout.LayoutParams(10, Ui.dpi(this, 56)));
@@ -329,11 +334,11 @@ public class MainActivity extends Activity {
         if (barW == 0) return;
         int seg = barW / TAB_NAMES.length;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tabIndicator.getLayoutParams();
-        lp.width = seg - Ui.dpi(this, 10);
-        lp.height = Ui.dpi(this, 56);
+        lp.width = Ui.dpi(this, 7);
+        lp.height = Ui.dpi(this, 7);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
-        lp.topMargin = Ui.dpi(this, 5);
-            lp.leftMargin = Ui.dpi(this, 5);
+        lp.topMargin = Ui.dpi(this, 58);
+        lp.leftMargin = seg / 2 - Ui.dpi(this, 3);
         tabIndicator.setLayoutParams(lp);
         float target = tab * seg;
         if (skateView != null) {
@@ -663,10 +668,10 @@ public class MainActivity extends Activity {
                                 * (float) Math.sin(t * 2.6f)
                         : -Math.abs((float) Math.sin(t * 5.5f))
                                 * Ui.dp(MainActivity.this, 5f));
-                overlayHandler.postDelayed(alive[0], 66);
+                overlayHandler.postDelayed(alive[0], 16);
             }
         };
-        overlayHandler.postDelayed(alive[0], 66);
+        overlayHandler.postDelayed(alive[0], 16);
         final float fromY = fromTop ? -Ui.dpi(this, 150)
                 : Ui.dpi(this, 60);
         box.setTranslationY(fromY);
@@ -1518,9 +1523,36 @@ public class MainActivity extends Activity {
         final FrameLayout fGrid = grid;
         final float[] downAt = new float[2];
         final boolean[] longFired = {false};
+        // v0.12 bug fix: the finger must still be down when the
+        // timer fires. The old listener returned false on
+        // ACTION_DOWN, so the grid never received ACTION_UP and
+        // the pending timer was never cancelled — a light tap
+        // added an event ~650ms later.
+        final boolean[] pressing = {false};
         final View[] highlight = {null};
+        final long[] pressStartMs = {0};
+        // v0.11: >0.5s hold required (650ms) with a visible
+        // progress highlight so a scroll / stray touch never
+        // opens the form by accident.
+        final Runnable[] pressProgress = new Runnable[1];
+        pressProgress[0] = new Runnable() {
+            @Override public void run() {
+                if (highlight[0] == null || longFired[0]
+                        || !pressing[0]) return;
+                float p = Math.min(1f, (System.currentTimeMillis()
+                        - pressStartMs[0]) / 650f);
+                highlight[0].setAlpha(0.25f + 0.75f * p);
+                float sc = 0.94f + 0.06f * p;
+                highlight[0].setScaleX(sc);
+                highlight[0].setScaleY(sc);
+                if (p < 1f) fGrid.postDelayed(pressProgress[0], 33);
+            }
+        };
         final Runnable longPress = new Runnable() {
             @Override public void run() {
+                if (!pressing[0]) return; // released already
+                if (System.currentTimeMillis() - pressStartMs[0]
+                        < 650) return;
                 float x = downAt[0], y = downAt[1];
                 if (x < fGutter) return;
                 int wd = (int) ((x - fGutter) / fColW) + 1;
@@ -1530,22 +1562,16 @@ public class MainActivity extends Activity {
                 minute = Math.max(fDayStart,
                         Math.min(fDayEnd - 30, minute));
                 longFired[0] = true;
+                fGrid.removeCallbacks(pressProgress[0]);
                 fGrid.performHapticFeedback(
                         android.view.HapticFeedbackConstants.LONG_PRESS);
-                // Highlight the pressed cell briefly.
-                if (highlight[0] != null) fGrid.removeView(highlight[0]);
-                View hl = new View(MainActivity.this);
-                hl.setBackground(Glass.drawable(MainActivity.this, 12,
-                        Color.argb(90, 124, 92, 181), true));
-                FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
-                        fColW - Ui.dpi(MainActivity.this, 6),
-                        Math.round(60 * fPxPerMin));
-                hlp.leftMargin = fGutter + (wd - 1) * fColW
-                        + Ui.dpi(MainActivity.this, 3);
-                hlp.topMargin = Math.round((minute - fDayStart)
-                        * fPxPerMin);
-                fGrid.addView(hl, hlp);
-                highlight[0] = hl;
+                // The progress highlight is already on the cell;
+                // snap it to full strength briefly.
+                if (highlight[0] != null) {
+                    highlight[0].setAlpha(1f);
+                    highlight[0].setScaleX(1f);
+                    highlight[0].setScaleY(1f);
+                }
                 final int fMinute = minute;
                 final String fDate = fDateStrs[wd];
                 toast(WD_NAMES[wd] + " " + Db.fmtMin(fMinute)
@@ -1569,23 +1595,94 @@ public class MainActivity extends Activity {
                         downAt[0] = ev.getX();
                         downAt[1] = ev.getY();
                         longFired[0] = false;
-                        v.removeCallbacks(longPress);
-                        if (ev.getX() >= fGutter) {
-                            v.postDelayed(longPress, 450);
+                        pressing[0] = true;
+                        // Consume the gesture so UP/CANCEL reach
+                        // us and can cancel the timer; release the
+                        // intercept lock once the finger moves far
+                        // enough to be a scroll (below).
+                        if (v.getParent() != null) {
+                            v.getParent()
+                                    .requestDisallowInterceptTouchEvent(
+                                            true);
                         }
-                        return false;
+                        v.removeCallbacks(longPress);
+                        v.removeCallbacks(pressProgress[0]);
+                        if (highlight[0] != null) {
+                            fGrid.removeView(highlight[0]);
+                            highlight[0] = null;
+                        }
+                        if (ev.getX() >= fGutter) {
+                            // Show the target cell filling up while
+                            // the finger holds; releasing or
+                            // scrolling before 650ms cancels.
+                            int wd0 = (int) ((ev.getX() - fGutter)
+                                    / fColW) + 1;
+                            if (wd0 >= 1 && wd0 <= 7) {
+                                int min0 = fDayStart + Math.round(
+                                        ev.getY() / fPxPerMin);
+                                min0 = Math.max(fDayStart, Math.min(
+                                        fDayEnd - 30,
+                                        Math.round(min0 / 30f) * 30));
+                                View hl = new View(MainActivity.this);
+                                hl.setBackground(Glass.drawable(
+                                        MainActivity.this, 12,
+                                        Color.argb(90, 124, 92, 181),
+                                        true));
+                                FrameLayout.LayoutParams hlp =
+                                        new FrameLayout.LayoutParams(
+                                                fColW - Ui.dpi(
+                                                        MainActivity.this, 6),
+                                                Math.round(60 * fPxPerMin));
+                                hlp.leftMargin = fGutter + (wd0 - 1)
+                                        * fColW + Ui.dpi(
+                                                MainActivity.this, 3);
+                                hlp.topMargin = Math.round(
+                                        (min0 - fDayStart) * fPxPerMin);
+                                hl.setAlpha(0.25f);
+                                fGrid.addView(hl, hlp);
+                                highlight[0] = hl;
+                                pressStartMs[0] =
+                                        System.currentTimeMillis();
+                                v.postDelayed(pressProgress[0], 33);
+                                v.postDelayed(longPress, 650);
+                            }
+                        }
+                        // Must return true: returning false here
+                        // meant UP never arrived and a light tap
+                        // still fired the timer (v0.12 fix).
+                        return true;
                     case android.view.MotionEvent.ACTION_MOVE:
-                        if (Math.abs(ev.getX() - downAt[0])
+                        if (pressing[0]
+                                && (Math.abs(ev.getX() - downAt[0])
                                         > Ui.dp(MainActivity.this, 14)
                                 || Math.abs(ev.getY() - downAt[1])
-                                        > Ui.dp(MainActivity.this, 14)) {
+                                        > Ui.dp(MainActivity.this, 14))) {
+                            // It's a scroll, not a hold: cancel
+                            // and hand the gesture to the scrollers.
+                            pressing[0] = false;
                             v.removeCallbacks(longPress);
+                            v.removeCallbacks(pressProgress[0]);
+                            if (!longFired[0] && highlight[0] != null) {
+                                fGrid.removeView(highlight[0]);
+                                highlight[0] = null;
+                            }
+                            if (v.getParent() != null) {
+                                v.getParent()
+                                        .requestDisallowInterceptTouchEvent(
+                                                false);
+                            }
                         }
-                        return false;
+                        return true;
                     case android.view.MotionEvent.ACTION_UP:
                     case android.view.MotionEvent.ACTION_CANCEL:
+                        pressing[0] = false;
                         v.removeCallbacks(longPress);
-                        return longFired[0];
+                        v.removeCallbacks(pressProgress[0]);
+                        if (!longFired[0] && highlight[0] != null) {
+                            fGrid.removeView(highlight[0]);
+                            highlight[0] = null;
+                        }
+                        return true;
                     default:
                         return false;
                 }
@@ -2365,8 +2462,7 @@ public class MainActivity extends Activity {
         Ui.margins(authorTexts, this, 18, 0, 0, 0);
         authorTexts.addView(Ui.text(this, "光光", 20, Theme.INK, true));
         TextView intro = Ui.text(this,
-                "尼龙的铲屎官。白天写代码，晚上被 DDL 追，"
-                        + "顺手把课表、日程和待办都塞进了这只小恶魔里。",
+                "尼龙的铲屎官，白天写代码，晚上被DDL追着杀，通宵做优化。",
                 14, Theme.INK_SECONDARY, false);
         Ui.margins(intro, this, 0, 6, 0, 0);
         authorTexts.addView(intro);

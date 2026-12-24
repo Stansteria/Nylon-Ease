@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 课程表 widget (v0.9): scrollable course list for the shown
-     day, with prev/next day buttons (widget swipe gestures are
-     not reliably delivered by launchers, so buttons are primary). -->
+<!-- 课程表 widget (v0.12 spacious): content top-aligned; compact one-line
+     date header between fixed-size prev/next day buttons so the
+     buttons are never pushed off / covered at narrow widths
+     (v0.10 header overflowed: 30sp month+day+weekday column).
+     Scrollable course list for the shown day. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -12,50 +14,47 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingLeft="16dp" android:paddingRight="16dp"
-        android:paddingTop="14dp" android:paddingBottom="12dp">
+        android:gravity="top"
+        android:paddingLeft="18dp" android:paddingRight="18dp"
+        android:paddingTop="16dp" android:paddingBottom="14dp">
+
+        <!-- v0.12 roomier header: date on its own line, then
+             prev/next buttons flanking the count line, so
+             nothing is squeezed at 2-cell width. -->
+        <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_date"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="12月24日 周三" android:textSize="18sp"
+            android:textStyle="bold"
+            android:textColor="#FF1E1A2C"/>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal"
             android:gravity="center_vertical">
             <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_prev"
-                android:layout_width="30dp" android:layout_height="30dp"
+                android:layout_width="38dp" android:layout_height="38dp"
                 android:background="@drawable/widget_chip"
                 android:gravity="center" android:includeFontPadding="false"
-                android:text="‹" android:textSize="20sp" android:textStyle="bold"
+                android:text="‹" android:textSize="22sp" android:textStyle="bold"
                 android:textColor="#FF5B348F"/>
-            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_month"
-                android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginLeft="8dp"
-                android:includeFontPadding="false"
-                android:text="12/" android:textSize="30sp" android:textStyle="bold"
-                android:textColor="#FF1E1A2C"/>
-            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_day"
-                android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:includeFontPadding="false"
-                android:text="23" android:textSize="30sp" android:textStyle="bold"
-                android:textColor="#FF8A6414"/>
-            <LinearLayout
+            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_count"
                 android:layout_width="0dp" android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:layout_marginLeft="8dp"
-                android:orientation="vertical">
-                <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_weekday"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="周三 · 今天" android:textSize="14sp" android:textStyle="bold"
-                    android:textColor="#FF1E1A2C"/>
-                <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_count"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="4节课" android:textSize="12sp"
-                    android:textColor="#FF544C6C"/>
-            </LinearLayout>
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="今天 · 4节课" android:textSize="13sp"
+                android:textColor="#FF544C6C"/>
             <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_next"
-                android:layout_width="30dp" android:layout_height="30dp"
+                android:layout_width="38dp" android:layout_height="38dp"
                 android:background="@drawable/widget_chip"
                 android:gravity="center" android:includeFontPadding="false"
-                android:text="›" android:textSize="20sp" android:textStyle="bold"
+                android:text="›" android:textSize="22sp" android:textStyle="bold"
                 android:textColor="#FF5B348F"/>
         </LinearLayout>
 
@@ -63,16 +62,19 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="12dp"
             android:divider="@null"
             android:dividerHeight="0dp"
             android:scrollbars="none"
+            android:stackFromBottom="false"
+            android:transcriptMode="disabled"
             android:fadingEdge="vertical"
             android:requiresFadingEdge="vertical"/>
 
         <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_tt_empty"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="18dp"
+            android:gravity="top|center_horizontal"
             android:text="这天没有课，好好休息" android:textSize="15sp"
             android:textStyle="bold"
             android:textColor="#FF1E1A2C"/>
@@ -81,7 +83,7 @@
     <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_plus"
         android:layout_width="34dp" android:layout_height="34dp"
         android:layout_gravity="bottom|end"
-        android:layout_marginRight="12dp" android:layout_marginBottom="12dp"
+        android:layout_marginRight="16dp" android:layout_marginBottom="14dp"
         android:background="@drawable/widget_plus"
         android:gravity="center"
         android:includeFontPadding="false"

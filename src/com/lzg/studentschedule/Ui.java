@@ -20,7 +20,7 @@ public final class Ui {
 
     public static int dpi(Context c, float v) { return Math.round(dp(c, v)); }
 
-    /** Liquid-glass surface (edge light + dispersion via Glass.java). */
+    /** Liquid-glass surface (edge light via Glass.java). */
     public static android.graphics.drawable.Drawable glass(Context c, float radiusDp) {
         return Glass.drawable(c, radiusDp, Theme.GLASS, false);
     }

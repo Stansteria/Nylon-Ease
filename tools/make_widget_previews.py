@@ -98,23 +98,25 @@ save(img, "widget_preview_todo.png")
 # ---- 我的课程表 2x4 ----
 img = canvas(440, 720)
 d = card(img, [24, 24, 416, 696])
-d.text((52, 52), "‹", font=font(56, True), fill=CORAL)
-d.text((104, 48), "12/", font=font(64, True), fill=WHITE)
-d.text((202, 48), "23", font=font(64, True), fill=GOLD)
-d.text((330, 52), "›", font=font(56, True), fill=CORAL)
-d.text((364, 56), "周三", font=font(30, True), fill=WHITE, anchor="ra")
-d.text((364, 96), "4节课", font=font(25), fill=LAV, anchor="ra")
+# v0.12 header: date on its own line, prev/next buttons
+# flanking the count line — roomy at 2-cell width.
+d.text((220, 56), "12月24日 周三", font=font(36, True), fill=GOLD, anchor="ma")
+d.rounded_rectangle([52, 116, 120, 184], radius=34, fill=(255, 255, 255, 110))
+d.rounded_rectangle([320, 116, 388, 184], radius=34, fill=(255, 255, 255, 110))
+d.text((86, 124), "‹", font=font(54, True), fill=CORAL, anchor="ma")
+d.text((354, 124), "›", font=font(54, True), fill=CORAL, anchor="ma")
+d.text((220, 134), "今天 · 4节课", font=font(27), fill=LAV, anchor="ma")
 rows = [("高等数学", "08:00–09:40", "教学一楼 201", (59, 111, 181, 255)),
         ("大学英语", "10:00–11:40", "外语楼 305", (196, 84, 130, 255)),
         ("数据结构", "14:00–15:40", "实验楼 402", (30, 124, 78, 255)),
         ("大学物理", "16:00–17:40", "理科楼 108", (166, 104, 24, 255))]
-y = 170
+y = 216
 for name, tm, room, col in rows:
-    dot(d, 62, y + 20, col)
-    d.text((88, y), name, font=font(32, True), fill=WHITE)
-    d.text((88, y + 44), tm, font=font(25), fill=LAV)
-    d.text((88, y + 78), room, font=font(25), fill=DIM)
-    y += 128
+    dot(d, 66, y + 20, col)
+    d.text((94, y), name, font=font(33, True), fill=WHITE)
+    d.text((94, y + 46), tm, font=font(25), fill=LAV)
+    d.text((94, y + 82), room, font=font(25), fill=DIM)
+    y += 122
 save(img, "widget_preview_timetable.png")
 
 # ---- 日程（今日可滚动列表）4x2 ----

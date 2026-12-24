@@ -33,7 +33,7 @@ public final class Theme {
     public static final int GLOW_PINK = Color.TRANSPARENT;
 
     // Glass surfaces (near-opaque for readability; Glass.java adds the
-    // liquid-glass edge light / dispersion on top of these tints).
+    // liquid-glass edge light on top of these tints).
     // Card surfaces: solid light purple, a touch lighter than the page
     // ground so cards read by tone + hairline, never by shadow (v0.5).
     public static final int GLASS = Color.rgb(243, 238, 252);

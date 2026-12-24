@@ -677,19 +677,22 @@ public final class Widgets {
 
         RemoteViews rv = new RemoteViews(ctx.getPackageName(),
                 R.layout.widget_timetable);
-        rv.setTextViewText(R.id.widget_tt_month,
-                (shown.get(Calendar.MONTH) + 1) + "/");
-        rv.setTextViewText(R.id.widget_tt_day,
-                String.valueOf(shown.get(Calendar.DAY_OF_MONTH)));
-        String rel = offset == 0 ? " · 今天"
-                : offset == 1 ? " · 明天"
-                : offset == -1 ? " · 昨天"
-                : offset > 0 ? " · " + offset + "天后"
-                : " · " + (-offset) + "天前";
-        rv.setTextViewText(R.id.widget_tt_weekday, WD[wd] + rel);
+        String rel = offset == 0 ? "今天"
+                : offset == 1 ? "明天"
+                : offset == -1 ? "昨天"
+                : offset > 0 ? offset + "天后"
+                : (-offset) + "天前";
+        // v0.11: one compact date line ("12月24日 周三") between
+        // the prev/next buttons, relative day on the count line;
+        // the old 30sp month/day split overflowed narrow widgets
+        // and covered the buttons.
+        rv.setTextViewText(R.id.widget_tt_date,
+                (shown.get(Calendar.MONTH) + 1) + "月"
+                        + shown.get(Calendar.DAY_OF_MONTH) + "日 "
+                        + WD[wd]);
         rv.setTextViewText(R.id.widget_tt_count,
-                courses.size() + "节课 · 可上下滑动");
-        rv.setTextColor(R.id.widget_tt_day,
+                rel + " · " + courses.size() + "节课");
+        rv.setTextColor(R.id.widget_tt_date,
                 offset == 0 ? GOLD : INK);
 
         Intent svc = new Intent(ctx, ListService.class);
