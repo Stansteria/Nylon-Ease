@@ -38,12 +38,13 @@
         android:theme="@style/AppTheme"
         android:allowBackup="true"
         android:extractNativeLibs="true"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:resizeableActivity="true">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:configChanges="orientation|screenSize|keyboardHidden|density|screenLayout|smallestScreenSize" />
 
         <!-- Time-of-day launcher icons (v0.6): exactly one alias is
              enabled at a time by IconSwitcher. IconLaptop is the

@@ -86,6 +86,17 @@ public class MainActivity extends Activity {
         db = Db.get(this);
         IconSwitcher.applyAndSchedule(this);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        // v0.15: extend into the display-cutout area on the short
+        // edges. Without this the system letterboxes landscape
+        // (empty bars on both sides of a punch-hole phone) even
+        // though every page layout is MATCH_PARENT.
+        android.view.WindowManager.LayoutParams winLp =
+                getWindow().getAttributes();
+        winLp.layoutInDisplayCutoutMode = android.view.WindowManager
+                .LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(winLp);
+        getWindow().setNavigationBarContrastEnforced(false);
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
@@ -421,6 +432,74 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Window width in dp (root view once laid out, else metrics). */
+    private float windowWidthDp() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        int wPx = rootView != null && rootView.getWidth() > 0
+                ? rootView.getWidth() : dm.widthPixels;
+        return wPx / dm.density;
+    }
+
+    private boolean isLandscape() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        return dm.widthPixels > dm.heightPixels;
+    }
+
+    /** Page side padding shrinks on narrow phones so content
+     *  (especially the week grids) uses the full width. */
+    private float pagePadDp() {
+        float w = windowWidthDp();
+        if (w < 360f) return 12f;
+        if (w < 600f) return 16f;
+        return Theme.PAGE_PADDING;
+    }
+
+    /** Shared week-grid geometry (timetable + events, v0.15):
+     *  column width is derived from the actual available width
+     *  instead of a fixed 84/92dp floor that pushed days off a
+     *  phone screen. Portrait phones always fit Mon-Fri (5 days,
+     *  weekend by horizontal scroll); whenever 7 columns fit at
+     *  >=64dp each (landscape / tablet) all 7 show at once.
+     *  Gutter and fonts shrink with the column width. */
+    private static final class WeekGeom {
+        int gutterW, colW, visibleDays;
+        float nameSp, metaSp, headSp, dateSp, timeSp, blockPadDp;
+        boolean landscape;
+    }
+
+    private WeekGeom weekGeom() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        WeekGeom g = new WeekGeom();
+        g.landscape = dm.widthPixels > dm.heightPixels;
+        float widthDp = windowWidthDp();
+        int availW = dm.widthPixels
+                - Ui.dpi(this, pagePadDp() * 2);
+        float gutterDp = widthDp < 360f ? 34f
+                : widthDp < 600f ? 38f : 48f;
+        g.gutterW = Ui.dpi(this, gutterDp);
+        float col7Dp = (availW - g.gutterW) / dm.density / 7f;
+        g.visibleDays = col7Dp >= 64f ? 7 : 5;
+        g.colW = (availW - g.gutterW) / g.visibleDays;
+        float colDp = g.colW / dm.density;
+        if (colDp >= 84f) {
+            g.nameSp = 13f; g.metaSp = 11f; g.headSp = 14f;
+            g.dateSp = 16f; g.timeSp = 11f; g.blockPadDp = 7f;
+        } else if (colDp >= 64f) {
+            g.nameSp = 12f; g.metaSp = 10.5f; g.headSp = 13f;
+            g.dateSp = 15f; g.timeSp = 10.5f; g.blockPadDp = 6f;
+        } else if (colDp >= 52f) {
+            g.nameSp = 11f; g.metaSp = 9.5f; g.headSp = 12f;
+            g.dateSp = 14f; g.timeSp = 10f; g.blockPadDp = 4f;
+        } else {
+            g.nameSp = 10.5f; g.metaSp = 9f; g.headSp = 11f;
+            g.dateSp = 13f; g.timeSp = 9.5f; g.blockPadDp = 3f;
+        }
+        return g;
+    }
+
     // ---------- page dispatch ----------
     private void showPage(int tab, boolean animateTab) {
         currentTab = tab;
@@ -430,8 +509,11 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout page = Ui.column(this);
-        int pad = Ui.dpi(this, Theme.PAGE_PADDING);
-        page.setPadding(pad, Ui.dpi(this, 64), pad, Ui.dpi(this, 140));
+        int pad = Ui.dpi(this, pagePadDp());
+        // Landscape phones are short: less top/bottom padding so
+        // content fills the height too (v0.15).
+        page.setPadding(pad, Ui.dpi(this, isLandscape() ? 40 : 64),
+                pad, Ui.dpi(this, isLandscape() ? 116 : 140));
         scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
         content.removeAllViews();
         content.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
@@ -995,15 +1077,13 @@ public class MainActivity extends Activity {
 
         List<Db.Course> all = db.courses();
 
-        // Adaptive geometry: fit all 7 columns in landscape, scroll
-        // horizontally in portrait; taller two-hour rows either way.
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        boolean landscape = dm.widthPixels > dm.heightPixels;
-        int availW = dm.widthPixels - Ui.dpi(this, Theme.PAGE_PADDING * 2);
-        int gutterW = Ui.dpi(this, 50);
-        int colW = landscape
-                ? Math.max(Ui.dpi(this, 92), (availW - gutterW) / 7)
-                : Math.max(Ui.dpi(this, 84), (availW - gutterW) / 5);
+        // Adaptive geometry (v0.15): columns sized to the real
+        // available width — Mon-Fri always fit a portrait phone,
+        // 7 days whenever they fit at >=64dp each.
+        WeekGeom geom = weekGeom();
+        boolean landscape = geom.landscape;
+        int gutterW = geom.gutterW;
+        int colW = geom.colW;
         float pxPerMin = Ui.dp(this, landscape ? 0.95f : 1.12f);
 
         // Fixed axis 06:00-24:00 every day (v0.10); courses outside
@@ -1022,7 +1102,7 @@ public class MainActivity extends Activity {
         // Date header, generously spaced below the page title.
         LinearLayout headRow = Ui.row(this);
         TextView monthLab = Ui.text(this,
-                (monday.get(Calendar.MONTH) + 1) + "月", 13,
+                (monday.get(Calendar.MONTH) + 1) + "月", geom.headSp,
                 Theme.INK_SECONDARY, true);
         monthLab.setGravity(Gravity.CENTER);
         headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 54)));
@@ -1032,13 +1112,13 @@ public class MainActivity extends Activity {
             d.add(Calendar.DAY_OF_YEAR, wd - 1);
             LinearLayout cell = Ui.column(this);
             cell.setGravity(Gravity.CENTER);
-            TextView w = Ui.text(this, wdShort[wd], 14,
+            TextView w = Ui.text(this, wdShort[wd], geom.headSp,
                     wd == todayWd ? Theme.PURPLE_DEEP : Theme.INK_TERTIARY,
                     wd == todayWd);
             w.setGravity(Gravity.CENTER);
             cell.addView(w, Ui.lp(-1, -2));
             TextView dn = Ui.text(this,
-                    String.valueOf(d.get(Calendar.DAY_OF_MONTH)), 16,
+                    String.valueOf(d.get(Calendar.DAY_OF_MONTH)), geom.dateSp,
                     wd == todayWd ? Color.WHITE : Theme.INK_TERTIARY,
                     wd == todayWd);
             dn.setGravity(Gravity.CENTER);
@@ -1061,11 +1141,11 @@ public class MainActivity extends Activity {
         // Two-hour lines + left time labels kept inside the gutter.
         for (int hour = dayStart / 60; hour * 60 <= dayEnd; hour += 2) {
             int y = Math.round((hour * 60 - dayStart) * pxPerMin);
-            TextView lab = Ui.text(this, String.format("%02d:00", hour), 11,
+            TextView lab = Ui.text(this, String.format("%02d:00", hour), geom.timeSp,
                     Theme.INK_SECONDARY, false);
             lab.setGravity(Gravity.RIGHT);
             FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                    gutterW - Ui.dpi(this, 10), -2);
+                    gutterW - Ui.dpi(this, 6), -2);
             llp.topMargin = Math.max(0, y - Ui.dpi(this, 7));
             llp.leftMargin = Ui.dpi(this, 2);
             grid.addView(lab, llp);
@@ -1127,14 +1207,15 @@ public class MainActivity extends Activity {
             block.setBackground(Ui.glassTint(this, 14, colors[0],
                     Color.argb(190, Color.red(colors[1]),
                             Color.green(colors[1]), Color.blue(colors[1]))));
-            block.setPadding(Ui.dpi(this, 7), Ui.dpi(this, 6),
-                    Ui.dpi(this, 7), Ui.dpi(this, 6));
-            TextView nm = Ui.text(this, c.name, 13, colors[1], true);
+            block.setPadding(Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6),
+                    Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6));
+            TextView nm = Ui.text(this, c.name, geom.nameSp, colors[1], true);
             nm.setMaxLines(3);
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
             block.addView(nm);
             String meta = Db.fmtMin(c.startMin) + "-" + Db.fmtMin(c.endMin);
             if (!c.room.isEmpty()) meta += "\n" + c.room;
-            TextView mt = Ui.text(this, meta, 11, colors[1], false);
+            TextView mt = Ui.text(this, meta, geom.metaSp, colors[1], false);
             mt.setMaxLines(3);
             block.addView(mt);
             int cStart = Math.max(dayStart, Math.min(dayEnd - 30, c.startMin));
@@ -1242,15 +1323,11 @@ public class MainActivity extends Activity {
             else timed.get(wd).add(e);
         }
 
-        // Geometry mirrors the timetable: 7 columns fit in
-        // landscape, horizontal scroll in portrait.
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        boolean landscape = dm.widthPixels > dm.heightPixels;
-        int availW = dm.widthPixels - Ui.dpi(this, Theme.PAGE_PADDING * 2);
-        int gutterW = Ui.dpi(this, 50);
-        int colW = landscape
-                ? Math.max(Ui.dpi(this, 92), (availW - gutterW) / 7)
-                : Math.max(Ui.dpi(this, 84), (availW - gutterW) / 5);
+        // Geometry mirrors the timetable (v0.15 weekGeom).
+        WeekGeom geom = weekGeom();
+        boolean landscape = geom.landscape;
+        int gutterW = geom.gutterW;
+        int colW = geom.colW;
         float pxPerMin = Ui.dp(this, landscape ? 0.95f : 1.12f);
 
         // Fixed axis 06:00-24:00 every day (v0.10).
@@ -1281,7 +1358,7 @@ public class MainActivity extends Activity {
         // Weekday + date header, today highlighted.
         LinearLayout headRow = Ui.row(this);
         TextView monthLab = Ui.text(this,
-                (monday.get(Calendar.MONTH) + 1) + "月", 13,
+                (monday.get(Calendar.MONTH) + 1) + "月", geom.headSp,
                 Theme.INK_SECONDARY, true);
         monthLab.setGravity(Gravity.CENTER);
         headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 54)));
@@ -1293,13 +1370,13 @@ public class MainActivity extends Activity {
                 cell.setBackground(Glass.drawable(this, 14,
                         Color.rgb(214, 198, 242), true));
             }
-            TextView w = Ui.text(this, wdShort[wd], 14,
+            TextView w = Ui.text(this, wdShort[wd], geom.headSp,
                     wd == todayWd ? Theme.PURPLE_DEEP : Theme.INK_TERTIARY,
                     wd == todayWd);
             w.setGravity(Gravity.CENTER);
             cell.addView(w, Ui.lp(-1, -2));
             TextView dn = Ui.text(this,
-                    String.valueOf(dates[wd].get(Calendar.DAY_OF_MONTH)), 16,
+                    String.valueOf(dates[wd].get(Calendar.DAY_OF_MONTH)), geom.dateSp,
                     wd == todayWd ? Color.WHITE : Theme.INK_TERTIARY,
                     wd == todayWd);
             dn.setGravity(Gravity.CENTER);
@@ -1337,7 +1414,7 @@ public class MainActivity extends Activity {
                     final Db.Event e = day.get(i);
                     int[] colors = Theme.COURSE_COLORS[
                             Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
-                    TextView chip = Ui.text(this, e.title, 11, colors[1], true);
+                    TextView chip = Ui.text(this, e.title, geom.metaSp, colors[1], true);
                     chip.setMaxLines(1);
                     chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     chip.setBackground(Ui.glassTint(this, 8, colors[0],
@@ -1372,11 +1449,11 @@ public class MainActivity extends Activity {
             int y = Math.round((hour * 60 - dayStart) * pxPerMin);
             if (hour % 2 == 0 || hour * 60 == dayEnd) {
                 TextView lab = Ui.text(this,
-                        String.format("%02d:00", hour), 11,
+                        String.format("%02d:00", hour), geom.timeSp,
                         Theme.INK_SECONDARY, false);
                 lab.setGravity(Gravity.RIGHT);
                 FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                        gutterW - Ui.dpi(this, 10), -2);
+                        gutterW - Ui.dpi(this, 6), -2);
                 llp.topMargin = Math.max(0, y - Ui.dpi(this, 7));
                 llp.leftMargin = Ui.dpi(this, 2);
                 grid.addView(lab, llp);
@@ -1463,14 +1540,15 @@ public class MainActivity extends Activity {
                         Color.argb(190, Color.red(colors[1]),
                                 Color.green(colors[1]),
                                 Color.blue(colors[1]))));
-                block.setPadding(Ui.dpi(this, 7), Ui.dpi(this, 6),
-                        Ui.dpi(this, 7), Ui.dpi(this, 6));
-                TextView nm = Ui.text(this, e.title, 13, colors[1], true);
+                block.setPadding(Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6),
+                        Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6));
+                TextView nm = Ui.text(this, e.title, geom.nameSp, colors[1], true);
                 nm.setMaxLines(3);
+                nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 block.addView(nm);
                 String meta = Db.fmtMin(e.startMin) + "-" + Db.fmtMin(end);
                 if (!e.place.isEmpty()) meta += "\n" + e.place;
-                TextView mt = Ui.text(this, meta, 11, colors[1], false);
+                TextView mt = Ui.text(this, meta, geom.metaSp, colors[1], false);
                 mt.setMaxLines(3);
                 block.addView(mt);
                 int eStart = Math.max(dayStart,
@@ -1959,7 +2037,9 @@ public class MainActivity extends Activity {
         Window w = d.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.92),
+            w.setLayout(Math.min(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.92),
+                    Ui.dpi(this, 560)),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             w.setGravity(Gravity.CENTER);
         }
