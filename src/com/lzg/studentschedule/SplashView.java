@@ -1,83 +1,92 @@
 package com.lzg.studentschedule;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.util.Random;
-
 /**
- * Opening CG, torn-paper style (v0.5, per user direction):
+ * Opening CG, zipper style (v0.13, per user direction — replaces
+ * the torn-paper opening):
  *
  * <ol>
- *   <li>The whole screen is one sheet of deep-purple paper.</li>
- *   <li>The paper tears open the white letters "NYLON" — a jagged tear
- *       front sweeps across the monogram, paper fibres and a cream
- *       torn edge showing as the white letters are revealed.</li>
- *   <li>Then the whole sheet tears in two along a jagged vertical
- *       seam; the two halves curl and slide apart, revealing the
- *       homepage that is already laid out underneath (this view is a
- *       transparent overlay, so there is no flash or black frame).</li>
+ *   <li>The whole screen is a deep-purple curtain closed by a
+ *       vertical zipper down the middle, "NYLON" printed across
+ *       it. Nylon hangs at the top gripping the zipper pull.</li>
+ *   <li>Nylon hauls the pull down the centre; the teeth part
+ *       above the slider, the two curtain halves peel open in a
+ *       widening wedge (the printed letters split with them),
+ *       revealing the homepage already laid out underneath —
+ *       this view is a transparent overlay, so there is no
+ *       flash or black frame.</li>
+ *   <li>At the bottom the halves sweep off to the sides and
+ *       Nylon hops aside waving goodbye.</li>
  * </ol>
  *
- * ~2.4s, tap to skip, cold start only. Canvas only, paints and paths
- * pre-allocated; the timeline is a pure function of elapsed time.
+ * ~2.4s, tap to skip, cold start only. Choreographer-driven
+ * (display vsync), paints/paths pre-allocated, the timeline is
+ * a pure function of elapsed time.
  */
 public final class SplashView extends View {
     private static final long DURATION_MS = 2400;
 
     // Timeline (seconds).
-    private static final float CE_TEAR_START = 0.25f;
-    private static final float CE_TEAR_END = 1.10f;
-    private static final float WORD_START = 0.95f;
-    private static final float SHEET_TEAR_START = 1.35f;
-    private static final float SHEET_TEAR_END = 2.30f;
+    private static final float GRAB_END = 0.35f;    // Nylon grips, anticipation
+    private static final float ZIP_START = 0.35f;   // pull starts down
+    private static final float ZIP_END = 1.75f;     // pull reaches the bottom
+    private static final float SWEEP_END = 2.35f;   // halves sweep off, wave
 
-    private static final int PAPER = Color.rgb(52, 28, 92);        // deep purple
-    private static final int PAPER_DARK = Color.rgb(42, 21, 76);
-    private static final int PAPER_BACK = Color.rgb(96, 66, 148);  // curled back side
-    private static final int TORN_EDGE = Color.rgb(246, 240, 226); // cream paper core
-    private static final int FIBRE = Color.argb(70, 255, 255, 255);
+    private static final int CURTAIN = Color.rgb(56, 32, 98);       // deep purple
+    private static final int CURTAIN_DARK = Color.rgb(44, 23, 80);
+    private static final int CURTAIN_BACK = Color.rgb(104, 74, 158); // peeled-back side
+    private static final int TAPE = Color.rgb(38, 20, 68);           // zipper tape
+    private static final int TEETH = Color.rgb(216, 202, 238);       // pale teeth
+    private static final int TEETH_DARK = Color.rgb(150, 130, 190);
+    private static final int METAL = Color.rgb(226, 220, 240);       // slider / pull
+    private static final int METAL_DARK = Color.rgb(140, 126, 170);
+    private static final int STITCH = Color.argb(90, 230, 220, 250);
 
     private final Runnable onDone;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
-    private final Path clipPath = new Path();
+    private final RectF rect = new RectF();
     private final Rect textBounds = new Rect();
-
-    // Deterministic jagged seam: x offsets (fractions of width) per segment.
-    private static final int SEAM_SEGMENTS = 26;
-    private final float[] seamJitter = new float[SEAM_SEGMENTS + 1];
-    // Deterministic paper fibres: x, y, angle, length (fractions).
-    private static final int FIBRES = 90;
-    private final float[][] fibres = new float[FIBRES][4];
+    private Bitmap nylonBmp;   // gripping / pulling pose
+    private Bitmap waveBmp;    // goodbye wave at the end
 
     private long startNs;
     private boolean finished;
     private boolean running;
+    private LinearGradient curtainGradL;
+    private LinearGradient curtainGradR;
+    private int gradW = -1, gradH = -1;
 
     public SplashView(Context c, Runnable onDone) {
         super(c);
         this.onDone = onDone;
         setClickable(true);
-        Random r = new Random(20261223L);
-        for (int i = 0; i <= SEAM_SEGMENTS; i++) {
-            seamJitter[i] = (r.nextFloat() - 0.5f) * 0.022f;
-        }
-        seamJitter[0] = 0f;
-        seamJitter[SEAM_SEGMENTS] = 0f;
-        for (int i = 0; i < FIBRES; i++) {
-            fibres[i][0] = r.nextFloat();
-            fibres[i][1] = r.nextFloat();
-            fibres[i][2] = r.nextFloat() * (float) Math.PI;
-            fibres[i][3] = 0.006f + r.nextFloat() * 0.014f;
+        nylonBmp = load(c, R.drawable.nylon_pet_idle);
+        waveBmp = load(c, R.drawable.nylon_pet_wave);
+    }
+
+    private static Bitmap load(Context c, int res) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = 2;
+            return BitmapFactory.decodeResource(c.getResources(), res, opts);
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -129,84 +138,111 @@ public final class SplashView extends View {
         return v < 0f ? 0f : v > 1f ? 1f : v;
     }
 
+    private static float easeInOut(float t) {
+        t = clamp01(t);
+        return t * t * (3f - 2f * t);
+    }
+
     private static float easeOutCubic(float t) {
         t = clamp01(t);
         float u = 1f - t;
         return 1f - u * u * u;
     }
 
-    private static float easeInOut(float t) {
-        t = clamp01(t);
-        return t * t * (3f - 2f * t);
-    }
-
-    /** Jagged seam x at a given y (before the halves move). */
-    private float seamX(float cx, float w, float y, float h) {
-        float f = clamp01(y / h) * SEAM_SEGMENTS;
-        int i = Math.min(SEAM_SEGMENTS - 1, (int) f);
-        float frac = f - i;
-        float j = seamJitter[i] + (seamJitter[i + 1] - seamJitter[i]) * frac;
-        return cx + j * w;
-    }
-
     /**
-     * Builds one half of the torn sheet. {@code left} picks the side;
-     * {@code curl} (0..1) widens the lighter curled-back strip along
-     * the torn edge. The path is in un-transformed sheet coordinates;
-     * the caller translates/rotates the canvas for the tear-apart.
+     * Inner edge x of one curtain half at height y. Above the
+     * slider the halves have parted: the gap is widest at the top
+     * and narrows to the slider point (a zipper wedge). Below the
+     * slider the zipper is still closed, edge on the centre line.
      */
-    private void sheetHalfPath(boolean left, float cx, float w, float h) {
-        path.reset();
-        if (left) {
-            path.moveTo(-w * 0.05f, -h * 0.05f);
-            path.lineTo(seamX(cx, w, 0, h), -h * 0.05f);
-            for (int i = 1; i <= SEAM_SEGMENTS; i++) {
-                float y = h * i / SEAM_SEGMENTS;
-                path.lineTo(seamX(cx, w, y, h), y);
-            }
-            path.lineTo(-w * 0.05f, h * 1.05f);
-        } else {
-            path.moveTo(w * 1.05f, -h * 0.05f);
-            path.lineTo(seamX(cx, w, 0, h), -h * 0.05f);
-            for (int i = 1; i <= SEAM_SEGMENTS; i++) {
-                float y = h * i / SEAM_SEGMENTS;
-                path.lineTo(seamX(cx, w, y, h), y);
-            }
-            path.lineTo(w * 1.05f, h * 1.05f);
-        }
-        path.close();
-    }
-
-    /** The curled-back strip just inside the torn edge of one half. */
-    private void curlStripPath(boolean left, float cx, float w, float h, float curlW) {
+    private float edgeX(boolean left, float cx, float y,
+                        float pullY, float gapTop) {
         float dir = left ? -1f : 1f;
+        if (y >= pullY) return cx;
+        float f = pullY <= 0f ? 1f : clamp01(1f - y / pullY);
+        // Slight S-curve so the peeled fabric bellies outward.
+        float belly = f * f * (3f - 2f * f);
+        return cx + dir * gapTop * belly;
+    }
+
+    /** One curtain half (un-transformed; caller applies the sweep). */
+    private void curtainPath(boolean left, float cx, float w, float h,
+                             float pullY, float gapTop) {
+        float outerX = left ? -w * 0.06f : w * 1.06f;
         path.reset();
-        path.moveTo(seamX(cx, w, 0, h), 0);
-        for (int i = 1; i <= SEAM_SEGMENTS; i++) {
-            float y = h * i / SEAM_SEGMENTS;
-            path.lineTo(seamX(cx, w, y, h), y);
+        path.moveTo(outerX, -h * 0.04f);
+        int steps = 28;
+        for (int i = 0; i <= steps; i++) {
+            float y = h * i / steps;
+            path.lineTo(edgeX(left, cx, y, pullY, gapTop), y);
         }
-        for (int i = SEAM_SEGMENTS; i >= 0; i--) {
-            float y = h * i / SEAM_SEGMENTS;
-            // Curl is widest mid-sheet, pinched at top/bottom.
-            float belly = (float) Math.sin(Math.PI * clamp01(y / h));
-            path.lineTo(seamX(cx, w, y, h) + dir * curlW * (0.25f + 0.75f * belly), y);
-        }
+        path.lineTo(outerX, h * 1.04f);
         path.close();
     }
 
-    private void drawFibres(Canvas canvas, float w, float h) {
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(Math.max(1f, dp(0.7f)));
-        paint.setColor(FIBRE);
-        float unit = Math.min(w, h);
-        for (float[] f : fibres) {
-            float x = f[0] * w, y = f[1] * h, len = f[3] * unit;
-            canvas.drawLine(x, y,
-                    x + (float) Math.cos(f[2]) * len,
-                    y + (float) Math.sin(f[2]) * len, paint);
+    /** Zipper teeth along one side of the opening / closed seam. */
+    private void drawTeeth(Canvas canvas, boolean left, float cx,
+                           float h, float pullY, float gapTop) {
+        float dir = left ? -1f : 1f;
+        float toothW = dp(7f), toothH = dp(4.6f), pitch = dp(9.5f);
+        // Teeth on the parted edges above the slider, tilted
+        // with the edge; interleaved teeth on the closed seam.
+        for (float y = dp(4f); y < h; y += pitch) {
+            float ex = edgeX(left, cx, y, pullY, gapTop);
+            boolean open = y < pullY - dp(6f);
+            // Closed seam: left/right teeth interlock, so offset
+            // the two sides by half a pitch.
+            float yy = open ? y : y + (left ? 0f : pitch * 0.5f);
+            float tilt = 0f;
+            if (open) {
+                float ex2 = edgeX(left, cx, y + pitch, pullY, gapTop);
+                tilt = (float) Math.toDegrees(
+                        Math.atan2(ex2 - ex, pitch)) * 0.8f;
+            }
+            canvas.save();
+            canvas.translate(ex, yy);
+            canvas.rotate(tilt);
+            paint.setColor(((int) (y / pitch) % 2 == 0) ? TEETH : TEETH_DARK);
+            rect.set(dir > 0 ? -dp(1.5f) : -toothW + dp(1.5f),
+                    -toothH / 2f,
+                    dir > 0 ? toothW - dp(1.5f) : dp(1.5f),
+                    toothH / 2f);
+            canvas.drawRoundRect(rect, dp(1.8f), dp(1.8f), paint);
+            canvas.restore();
         }
+    }
+
+    /** The slider body + pull tab Nylon is hauling on. */
+    private void drawSlider(Canvas canvas, float cx, float pullY,
+                            float wobbleDeg) {
+        canvas.save();
+        canvas.translate(cx, pullY);
+        canvas.rotate(wobbleDeg);
+        // Slider body: rounded trapezoid, metal with a dark throat.
+        paint.setColor(METAL);
+        rect.set(-dp(11f), -dp(13f), dp(11f), dp(10f));
+        canvas.drawRoundRect(rect, dp(5f), dp(5f), paint);
+        paint.setColor(METAL_DARK);
+        rect.set(-dp(6.5f), -dp(9f), dp(6.5f), dp(4f));
+        canvas.drawRoundRect(rect, dp(3f), dp(3f), paint);
+        paint.setColor(Color.argb(160, 255, 255, 255));
+        rect.set(-dp(9f), -dp(12f), dp(9f), -dp(8.5f));
+        canvas.drawRoundRect(rect, dp(2f), dp(2f), paint);
+        // Bridge + pull tab hanging below, swinging a little.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(3.4f));
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setColor(METAL_DARK);
+        canvas.drawLine(0f, dp(8f), 0f, dp(16f), paint);
+        paint.setColor(METAL);
+        rect.set(-dp(7.5f), dp(15f), dp(7.5f), dp(38f));
+        canvas.drawRoundRect(rect, dp(7f), dp(7f), paint);
+        paint.setStrokeWidth(dp(2.4f));
+        paint.setColor(METAL_DARK);
+        rect.set(-dp(3.6f), dp(21f), dp(3.6f), dp(32f));
+        canvas.drawRoundRect(rect, dp(3.6f), dp(3.6f), paint);
         paint.setStyle(Paint.Style.FILL);
+        canvas.restore();
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -215,137 +251,176 @@ public final class SplashView extends View {
         float t = elapsedMs() / 1000f;
         Context c = getContext();
         float cx = w / 2f;
-        float cy = h * 0.44f;
         float unit = Math.min(w, h);
 
-        float sheetTear = easeInOut((t - SHEET_TEAR_START)
-                / (SHEET_TEAR_END - SHEET_TEAR_START));
-        float ceTear = easeInOut((t - CE_TEAR_START)
-                / (CE_TEAR_END - CE_TEAR_START));
+        if (gradW != w || gradH != h) {
+            gradW = w;
+            gradH = h;
+            curtainGradL = new LinearGradient(0f, 0f, cx, 0f,
+                    new int[]{CURTAIN_DARK, CURTAIN, CURTAIN_BACK},
+                    new float[]{0f, 0.72f, 1f}, Shader.TileMode.CLAMP);
+            curtainGradR = new LinearGradient(cx, 0f, w, 0f,
+                    new int[]{CURTAIN_BACK, CURTAIN, CURTAIN_DARK},
+                    new float[]{0f, 0.28f, 1f}, Shader.TileMode.CLAMP);
+        }
 
-        // NYLON geometry.
+        // Zipper progress: Nylon grips (anticipation dip), then
+        // hauls the pull from near the top to near the bottom
+        // with a slight ease at both ends and a working rhythm.
+        float zip = easeInOut((t - ZIP_START) / (ZIP_END - ZIP_START));
+        float pullTop = h * 0.10f;
+        float pullBottom = h * 0.90f;
+        float pullY = pullTop + (pullBottom - pullTop) * zip;
+        // Wedge gap at the top grows as more zipper opens; the
+        // final sweep then carries the halves off-screen.
+        float gapTop = w * 0.30f * easeOutCubic(zip * 1.15f);
+        float sweep = easeInOut((t - ZIP_END) / (SWEEP_END - ZIP_END));
+
+        // NYLON print geometry (split with the curtain).
         textPaint.setTypeface(Fonts.display(c));
         textPaint.setTextAlign(Paint.Align.CENTER);
-        float ceSize = unit * 0.155f;
-        textPaint.setTextSize(ceSize);
+        float printSize = unit * 0.155f;
+        textPaint.setTextSize(printSize);
         textPaint.getTextBounds("NYLON", 0, 5, textBounds);
-        float ceW = textBounds.width();
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
-        float ceBaseline = cy - (fm.ascent + fm.descent) / 2f;
-        float ceTop = ceBaseline + fm.ascent;
-        float ceBottom = ceBaseline + fm.descent;
+        float printBaseline = h * 0.44f;
+        float wordAlpha = 1f - clamp01(sweep * 1.6f);
 
-        // Draw each paper half (with its half of the NYLON / wordmark) so
-        // the letters split with the sheet when it tears apart.
         for (int side = 0; side < 2; side++) {
             boolean left = side == 0;
+            float dir = left ? -1f : 1f;
             canvas.save();
-            if (sheetTear > 0f) {
-                float dir = left ? -1f : 1f;
-                float dx = dir * sheetTear * w * 0.62f;
-                float dy = -sheetTear * h * 0.03f;
-                canvas.translate(dx, dy);
-                // Curl away around the outer edge.
-                canvas.rotate(dir * sheetTear * 5f, left ? 0 : w, cy);
+            if (sweep > 0f) {
+                canvas.translate(dir * sweep * w * 0.66f,
+                        -sweep * h * 0.02f);
+                canvas.rotate(dir * sweep * 6f, left ? 0f : w, h * 0.5f);
             }
 
-            // Paper half.
-            sheetHalfPath(left, cx, w, h);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(left ? PAPER : PAPER_DARK);
+            // Curtain half.
+            curtainPath(left, cx, w, h, pullY, gapTop);
+            paint.setShader(left ? curtainGradL : curtainGradR);
             canvas.drawPath(path, paint);
+            paint.setShader(null);
 
-            // Paper fibres, clipped to this half.
             canvas.save();
+            curtainPath(left, cx, w, h, pullY, gapTop);
             canvas.clipPath(path);
-            drawFibres(canvas, w, h);
-            canvas.restore();
 
-            // Curled-back strip + cream torn core along the seam,
-            // appearing as the sheet starts to tear.
-            if (sheetTear > 0.01f) {
-                curlStripPath(left, cx, w, h, dp(46f) * sheetTear);
-                paint.setColor(PAPER_BACK);
-                canvas.drawPath(path, paint);
-                // Cream core line right on the torn edge.
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(2.2f));
-                paint.setColor(TORN_EDGE);
+            // Soft vertical fabric folds.
+            paint.setColor(Color.argb(26, 255, 255, 255));
+            float foldW = w * 0.055f;
+            for (float fx = foldW; fx < w; fx += foldW * 2f) {
+                rect.set(fx, 0f, fx + foldW * 0.55f, h);
+                canvas.drawRect(rect, paint);
+            }
+            paint.setColor(Color.argb(30, 0, 0, 0));
+            for (float fx = foldW * 1.55f; fx < w; fx += foldW * 2f) {
+                rect.set(fx, 0f, fx + foldW * 0.4f, h);
+                canvas.drawRect(rect, paint);
+            }
+
+            // Peeled-back lining strip along the opening edge.
+            if (gapTop > dp(4f)) {
                 path.reset();
-                path.moveTo(seamX(cx, w, 0, h), 0);
-                for (int i = 1; i <= SEAM_SEGMENTS; i++) {
-                    float y = h * i / SEAM_SEGMENTS;
-                    path.lineTo(seamX(cx, w, y, h), y);
+                int steps = 28;
+                for (int i = 0; i <= steps; i++) {
+                    float y = h * i / steps;
+                    float ex = edgeX(left, cx, y, pullY, gapTop);
+                    if (i == 0) path.moveTo(ex, y);
+                    else path.lineTo(ex, y);
                 }
+                for (int i = steps; i >= 0; i--) {
+                    float y = h * i / steps;
+                    float ex = edgeX(left, cx, y, pullY, gapTop);
+                    float openF = y < pullY
+                            ? clamp01(1f - y / Math.max(1f, pullY)) : 0f;
+                    path.lineTo(ex + dir * dp(26f) * openF, y);
+                }
+                path.close();
+                paint.setColor(Color.argb(120,
+                        Color.red(CURTAIN_BACK),
+                        Color.green(CURTAIN_BACK),
+                        Color.blue(CURTAIN_BACK)));
                 canvas.drawPath(path, paint);
-                paint.setStyle(Paint.Style.FILL);
             }
 
-            // ---- NYLON, torn open -------------------------------------
-            // Clip to this half of the sheet, then to the jagged tear
-            // front sweeping left-to-right across the letters.
-            canvas.save();
-            sheetHalfPath(left, cx, w, h);
-            canvas.clipPath(path);
-            if (ceTear > 0f) {
-                float frontX = cx - ceW / 2f - dp(14f)
-                        + ceTear * (ceW + dp(28f));
-                clipPath.reset();
-                clipPath.moveTo(cx - ceW, ceTop - dp(30f));
-                clipPath.lineTo(frontX, ceTop - dp(30f));
-                // Jagged front edge (deterministic teeth).
-                int teeth = 14;
-                for (int i = 1; i <= teeth; i++) {
-                    float y = ceTop - dp(30f)
-                            + (ceBottom - ceTop + dp(60f)) * i / teeth;
-                    float tooth = ((i * 37) % 11 - 5) * dp(1.6f);
-                    clipPath.lineTo(frontX + tooth, y);
-                }
-                clipPath.lineTo(cx - ceW, ceBottom + dp(30f));
-                clipPath.close();
-                canvas.clipPath(clipPath);
-
-                // White NYLON with a soft cream underlay (paper core
-                // showing through the tear, offset a hair).
-                textPaint.setColor(TORN_EDGE);
-                canvas.drawText("NYLON", cx + dp(1.6f), ceBaseline + dp(1.6f),
-                        textPaint);
-                textPaint.setColor(Color.WHITE);
-                canvas.drawText("NYLON", cx, ceBaseline, textPaint);
-
-                // Torn fibres sticking out of the tear front.
-                if (ceTear < 1f) {
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(dp(1.4f));
-                    paint.setColor(TORN_EDGE);
-                    for (int i = 0; i < 12; i++) {
-                        float y = ceTop + (ceBottom - ceTop) * (i + 0.5f) / 12f;
-                        float tooth = ((i * 53) % 13 - 6) * dp(1.5f);
-                        canvas.drawLine(frontX + tooth, y,
-                                frontX + tooth + dp(7f + (i % 4) * 3f),
-                                y + dp(((i % 5) - 2) * 2f), paint);
-                    }
-                    paint.setStyle(Paint.Style.FILL);
-                }
+            // Zipper tape + stitching beside the seam (closed part).
+            paint.setColor(TAPE);
+            float tapeW = dp(15f);
+            rect.set(left ? cx - tapeW : cx, pullY - dp(8f),
+                    left ? cx : cx + tapeW, h);
+            canvas.drawRect(rect, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.6f));
+            paint.setColor(STITCH);
+            float stitchX = cx + dir * dp(11f);
+            for (float y = pullY + dp(2f); y < h; y += dp(11f)) {
+                canvas.drawLine(stitchX, y, stitchX, y + dp(6f), paint);
             }
+            paint.setStyle(Paint.Style.FILL);
 
-            // Wordmark under the CE, fading in once it is torn open.
-            float wordIn = easeOutCubic((t - WORD_START) / 0.35f);
-            if (wordIn > 0f && sheetTear < 0.85f) {
-                textPaint.setTypeface(Fonts.display(c));
-                textPaint.setTextSize(dp(30f));
-                textPaint.setColor(Color.WHITE);
-                textPaint.setAlpha(Math.round(255 * wordIn
-                        * (1f - clamp01(sheetTear * 1.4f))));
-                // Letter-spaced by hand for a printed feel.
-                canvas.drawText("N y l o n   E a s e", cx,
-                        ceBottom + dp(58f), textPaint);
-                textPaint.setAlpha(255);
-                // Restore NYLON paint for the other half.
-                textPaint.setTypeface(Fonts.display(c));
-                textPaint.setTextSize(ceSize);
-            }
+            // Printed brand, clipped to this half so it splits
+            // open with the curtain.
+            textPaint.setTextSize(printSize);
+            textPaint.setColor(Color.WHITE);
+            textPaint.setAlpha(Math.round(255 * wordAlpha));
+            canvas.drawText("NYLON", cx, printBaseline, textPaint);
+            textPaint.setTextSize(dp(29f));
+            canvas.drawText("N y l o n   E a s e", cx,
+                    printBaseline + dp(56f), textPaint);
+            textPaint.setAlpha(255);
             canvas.restore();
+
+            // Teeth ride on top of the fabric edge.
+            drawTeeth(canvas, left, cx, h, pullY, gapTop);
+            canvas.restore();
+        }
+
+        // Slider + pull tab (above both halves).
+        float wobble = zip > 0f && zip < 1f
+                ? 5f * (float) Math.sin(t * 11f) : 0f;
+        if (sweep < 0.55f) {
+            paint.setAlpha(Math.round(255 * (1f - clamp01(sweep * 2f))));
+            drawSlider(canvas, cx, pullY, wobble);
+            paint.setAlpha(255);
+        }
+
+        // Nylon: grips the pull, hauls it down with a working
+        // bob + lean, then hops aside waving as the curtain
+        // sweeps away.
+        Bitmap bmp = sweep > 0.25f && waveBmp != null ? waveBmp : nylonBmp;
+        if (bmp != null) {
+            float petH = Math.min(dp(150f), unit * 0.34f);
+            float aspect = bmp.getWidth() / (float) bmp.getHeight();
+            float petW = petH * aspect;
+            float petCx, petCy, rot, alpha = 1f;
+            if (sweep <= 0f) {
+                // Anticipation dip while gripping, then the haul:
+                // body hangs right of the pull, paw on the tab,
+                // bobbing with each tug.
+                float grab = clamp01(t / GRAB_END);
+                float dip = (float) Math.sin(grab * Math.PI) * dp(7f);
+                float tug = zip > 0f && zip < 1f
+                        ? (float) Math.sin(t * 11f) : 0f;
+                petCx = cx + petW * 0.34f;
+                petCy = pullY + dp(26f) + petH * 0.30f + dip
+                        + tug * dp(3.5f);
+                rot = -7f + tug * 3.5f + zip * 4f;
+            } else {
+                // Hop aside to the right, wave, fade out.
+                float hop = (float) Math.sin(clamp01(sweep) * Math.PI);
+                petCx = cx + petW * 0.34f + sweep * w * 0.34f;
+                petCy = pullY + dp(26f) + petH * 0.30f
+                        - hop * dp(46f) - sweep * h * 0.06f;
+                rot = 6f * (float) Math.sin(t * 9f) * (1f - sweep);
+                alpha = 1f - clamp01((sweep - 0.55f) / 0.45f);
+            }
+            canvas.save();
+            canvas.translate(petCx, petCy);
+            canvas.rotate(rot);
+            rect.set(-petW / 2f, -petH / 2f, petW / 2f, petH / 2f);
+            paint.setAlpha(Math.round(255 * alpha));
+            canvas.drawBitmap(bmp, null, rect, paint);
+            paint.setAlpha(255);
             canvas.restore();
         }
     }

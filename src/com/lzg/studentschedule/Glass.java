@@ -32,8 +32,8 @@ import java.util.Random;
  *
  * <p>Layers, back to front: a solid light-purple tinted fill (nearly flat,
  * only a whisper brighter at the top — v0.5 removed the white centre), a
- * faint top specular sheen, an inner glow, a hairline edge whose left side
- * has a clean white rim (chromatic fringe removed in v0.12),
+ * an inner glow, a faint hairline edge (chromatic fringe removed
+ * in v0.12, white specular arcs removed in v0.13),
  * and a press highlight that follows the finger.</p>
  *
  * <p><b>No shadows, anywhere (v0.5).</b> The user asked for every floating
@@ -94,8 +94,8 @@ public final class Glass {
     /**
      * Bubble-capsule liquid glass (v0.10, after the user's reference
      * photo of translucent chat bubbles): milky translucent fill you
-     * can see the ground through, a bright specular band hugging the
-     * top edge, a luminous clean rim, inner glow
+     * can see the ground through, a faint hairline rim (white oval
+     * specular arcs removed in v0.13), inner glow
      * rising from the bottom (refraction), and a soft coloured
      * shadow underneath so the capsule floats. Used for the tab bar,
      * its selected capsule and pill buttons. (Cards keep the flat
@@ -498,8 +498,8 @@ public final class Glass {
 
             // Inner edge: bright at the top, dissolving, faint violet at base.
             edgePaint.setShader(new LinearGradient(0f, surface.top, 0f, surface.bottom,
-                    new int[]{Color.argb(90, 255, 255, 255),
-                            Color.argb(24, 255, 255, 255),
+                    new int[]{Color.argb(38, 255, 255, 255),
+                            Color.argb(14, 255, 255, 255),
                             withAlpha(Theme.PURPLE_LIGHT, 64)},
                     new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
         }
@@ -530,13 +530,9 @@ public final class Glass {
             // Clipped interior light: sheen, bottom glow, finger highlight.
             canvas.save();
             canvas.clipPath(shapePath);
-            sheenPaint.setAlpha(alpha);
-            canvas.save();
-            canvas.translate(0f, dp(3f) * press); // highlight sinks as you press
-            tmp.set(surface.left, surface.top - dp(3f), surface.right,
-                    surface.top + surface.height() * 0.55f);
-            canvas.drawRect(tmp, sheenPaint);
-            canvas.restore();
+            // v0.13: top white sheen arc removed everywhere
+            // (same user request as the bubble bar) — clean,
+            // flat light-purple surfaces.
 
             glowPaint.setAlpha(alpha);
             tmp.set(surface.left, surface.bottom - surface.height() * 0.42f,
@@ -571,7 +567,7 @@ public final class Glass {
             overlayPaint.setStyle(Paint.Style.STROKE);
             overlayPaint.setStrokeWidth(dp(0.8f));
             overlayPaint.setColor(mix(Color.WHITE, tint, 0.35f));
-            overlayPaint.setAlpha(Math.round(alpha * 0.32f));
+            overlayPaint.setAlpha(Math.round(alpha * 0.16f));
             canvas.drawPath(shapePath, overlayPaint);
             overlayPaint.setStyle(Paint.Style.FILL);
         }
@@ -916,18 +912,9 @@ public final class Glass {
 
             canvas.save();
             canvas.clipPath(shape);
-            // Specular band hugging the top edge (the bright streak
-            // along the top of each bubble in the reference).
-            float bandH = surface.height() * 0.52f;
-            paint.setShader(new LinearGradient(0f, surface.top, 0f,
-                    surface.top + bandH,
-                    new int[]{Color.argb(strong ? 150 : 120, 255, 255, 255),
-                            Color.argb(0, 255, 255, 255)},
-                    null, Shader.TileMode.CLAMP));
-            paint.setAlpha(alpha);
-            tmp.set(surface.left, surface.top, surface.right,
-                    surface.top + bandH);
-            canvas.drawRect(tmp, paint);
+            // v0.13: the white specular band / oval arc along the
+            // top is gone (user asked for it removed) — the fill
+            // gradient alone gives the surface its light.
             // Inner glow / refraction rising from the bottom edge.
             float glowH = surface.height() * 0.45f;
             paint.setShader(new LinearGradient(0f, surface.bottom, 0f,
@@ -947,27 +934,14 @@ public final class Glass {
             }
             canvas.restore();
 
-            // Luminous rim: bright outer edge, softer inner edge.
+            // v0.13: no white oval arcs at all — the inner rim
+            // and bottom refraction arc are gone too. One faint
+            // hairline remains just so the capsule keeps its edge
+            // definition against the page.
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1.3f));
-            paint.setColor(Color.argb(Math.round(190 * a), 255, 255, 255));
-            canvas.drawPath(shape, paint);
-            float in = dp(1.8f);
-            tmp.set(surface.left + in, surface.top + in,
-                    surface.right - in, surface.bottom - in);
             paint.setStrokeWidth(dp(1f));
-            paint.setColor(Color.argb(Math.round(84 * a), 255, 255, 255));
-            canvas.drawRoundRect(tmp, Math.max(0f, radiusPx - in),
-                    Math.max(0f, radiusPx - in), paint);
-            // Bottom refraction line (light bending through the base).
-            paint.setStrokeWidth(dp(2f));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(Color.argb(Math.round(120 * a), 236, 228, 250));
-            tmp.set(surface.left + dp(1), surface.top + dp(1),
-                    surface.right - dp(1), surface.bottom - dp(1));
-            canvas.drawArc(tmp, 25f, 130f, false, paint);
-            // v0.12: chromatic fringe on the curved ends removed
-            // (blue/red bits) — clean rim only.
+            paint.setColor(Color.argb(Math.round(96 * a), 255, 255, 255));
+            canvas.drawPath(shape, paint);
             paint.setStyle(Paint.Style.FILL);
         }
 
