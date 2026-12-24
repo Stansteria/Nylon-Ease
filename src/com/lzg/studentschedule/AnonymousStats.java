@@ -4,10 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -15,6 +11,11 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 
 /**
  * Anonymous install statistics (v0.18), visible only to the author.
@@ -31,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * called from both onCreate and onResume, failures retry up to 3
  * attempts with backoff, the request uses fixed-length streaming, an
  * explicit User-Agent and fully drains the response body, and the
+ * v1.22: ping goes through Net (OkHttp, IPv4-first DNS) after the
+ * campus-network IPv6 blackhole timed out HttpURLConnection.
  * latest outcome (time / HTTP code / exception type) is recorded in
  * prefs so the settings page can show it for diagnosis. Still
  * fire-and-forget: stats must never affect using the app.
@@ -101,43 +104,38 @@ public final class AnonymousStats {
                 + "\",\"platform\":\"android\"}";
         byte[] body = json.getBytes(StandardCharsets.UTF_8);
 
+        String host = "";
+        try { host = new URL(ENDPOINT).getHost(); } catch (Exception ignored) {}
         String lastFailure = "未知错误";
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-            HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection)
-                        new URL(ENDPOINT).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(8000);
-                conn.setDoOutput(true);
-                conn.setUseCaches(false);
-                conn.setFixedLengthStreamingMode(body.length);
-                conn.setRequestProperty("Content-Type",
-                        "application/json; charset=utf-8");
-                conn.setRequestProperty("User-Agent",
-                        "NylonEase/" + version + " (Android)");
-                OutputStream os = conn.getOutputStream();
-                os.write(body);
-                os.close();
-                int code = conn.getResponseCode();
-                drain(code >= 400 ? conn.getErrorStream()
-                        : conn.getInputStream());
-                if (code >= 200 && code < 300) {
-                    prefs.edit()
-                            .putString(KEY_LAST_DAY, today)
-                            .putString(KEY_STATUS,
-                                    "成功 " + clock() + "（HTTP " + code + "）")
-                            .apply();
-                    return;
+                Request req = new Request.Builder()
+                        .url(ENDPOINT)
+                        .header("User-Agent",
+                                "NylonEase/" + version + " (Android)")
+                        .post(RequestBody.create(body,
+                                MediaType.get(
+                                        "application/json; charset=utf-8")))
+                        .build();
+                try (Response resp = Net.client().newCall(req).execute()) {
+                    int code = resp.code();
+                    if (resp.body() != null) resp.body().string();
+                    if (code >= 200 && code < 300) {
+                        prefs.edit()
+                                .putString(KEY_LAST_DAY, today)
+                                .putString(KEY_STATUS,
+                                        "成功 " + clock()
+                                                + "（HTTP " + code + "）")
+                                .apply();
+                        return;
+                    }
+                    lastFailure = "HTTP " + code + " @ " + host;
                 }
-                lastFailure = "HTTP " + code;
             } catch (Exception e) {
                 lastFailure = e.getClass().getSimpleName()
                         + (e.getMessage() != null
-                                ? ": " + trim(e.getMessage()) : "");
-            } finally {
-                if (conn != null) conn.disconnect();
+                                ? ": " + trim(e.getMessage()) : "")
+                        + " @ " + host;
             }
             if (attempt < MAX_ATTEMPTS) {
                 try {
@@ -156,18 +154,6 @@ public final class AnonymousStats {
 
     private static String trim(String s) {
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
-    }
-
-    private static void drain(InputStream in) {
-        if (in == null) return;
-        try {
-            byte[] buf = new byte[1024];
-            ByteArrayOutputStream sink = new ByteArrayOutputStream();
-            int n;
-            while ((n = in.read(buf)) > 0) sink.write(buf, 0, n);
-            in.close();
-        } catch (Exception ignored) {
-        }
     }
 
     /** One-line status for the settings page, e.g. 成功 01:40（HTTP 200）. */

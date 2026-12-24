@@ -26,8 +26,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import okhttp3.Request;
+import okhttp3.Response;
 
 /**
  * Self-update without any store: check a JSON manifest on a server,
@@ -91,7 +91,6 @@ public final class Updater {
 
     private static final String MIME_APK = "application/vnd.android.package-archive";
     private static final String USER_AGENT = "NylonEase-Updater/1.0 (Android)";
-    private static final int MAX_REDIRECTS = 5;
     private static final int MAX_MANIFEST_BYTES = 256 * 1024;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -147,14 +146,9 @@ public final class Updater {
         final Context app = ctx != null ? ctx.getApplicationContext() : null;
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
-                HttpURLConnection conn = null;
                 try {
-                    conn = openFollowingRedirects(updateUrl.trim(), 8000, 8000);
-                    int code = conn.getResponseCode();
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        throw new Exception("更新源返回 HTTP " + code);
-                    }
-                    String body = readFully(conn.getInputStream(), MAX_MANIFEST_BYTES);
+                    String body = fetchString(updateUrl.trim(),
+                            MAX_MANIFEST_BYTES);
                     JSONObject json = new JSONObject(body);
                     UpdateInfo info = new UpdateInfo();
                     info.versionCode = json.optInt("versionCode", -1);
@@ -175,8 +169,6 @@ public final class Updater {
                     });
                 } catch (final Exception e) {
                     postError(cb, "检查更新失败：" + describe(e));
-                } finally {
-                    if (conn != null) conn.disconnect();
                 }
             }
         }, "updater-check");
@@ -245,38 +237,23 @@ public final class Updater {
 
     /** Primary channel: releases.atom (not API-rate-limited). */
     private static UpdateInfo fetchFromAtom() throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            conn = openFollowingRedirects(UpdateFeed.ATOM_URL, 8000, 8000);
-            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                throw new Exception("atom HTTP " + conn.getResponseCode());
-            }
-            String body = readFully(conn.getInputStream(),
-                    MAX_MANIFEST_BYTES * 4);
-            UpdateFeed.Entry e = UpdateFeed.parseAtom(body);
-            if (e == null) throw new Exception("atom parse failed");
-            UpdateInfo info = new UpdateInfo();
-            info.versionName = e.version;
-            info.notes = e.notes;
-            info.apkUrl = UpdateFeed.apkUrlFor(e.version);
-            return info;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+        String body = fetchString(UpdateFeed.ATOM_URL,
+                MAX_MANIFEST_BYTES * 4);
+        UpdateFeed.Entry e = UpdateFeed.parseAtom(body);
+        if (e == null) throw new Exception("atom parse failed");
+        UpdateInfo info = new UpdateInfo();
+        info.versionName = e.version;
+        info.notes = e.notes;
+        info.apkUrl = UpdateFeed.apkUrlFor(e.version);
+        return info;
     }
 
     /** Fallback channel: REST API latest release (rate-limited). */
     private static UpdateInfo fetchFromApi() throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            conn = openFollowingRedirects(
-                    UpdateFeed.API_LATEST_URL, 8000, 8000);
-            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                // Includes 403/429 rate limiting: stay silent, the
-                // caller turns total failure into a friendly message.
-                throw new Exception("api HTTP " + conn.getResponseCode());
-            }
-            String body = readFully(conn.getInputStream(),
+        // Non-200 (incl. 403/429 rate limiting) throws inside
+        // fetchString; the caller stays silent about it.
+        {
+            String body = fetchString(UpdateFeed.API_LATEST_URL,
                     MAX_MANIFEST_BYTES * 4);
             JSONObject json = new JSONObject(body);
             UpdateInfo info = new UpdateInfo();
@@ -301,8 +278,6 @@ public final class Updater {
                 info.apkUrl = UpdateFeed.apkUrlFor(info.versionName);
             }
             return info;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 
@@ -358,7 +333,6 @@ public final class Updater {
         }
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
-                HttpURLConnection conn = null;
                 File tmp = null;
                 try {
                     File dir = app.getExternalFilesDir(null);
@@ -369,14 +343,20 @@ public final class Updater {
                     File dest = new File(dir, "update.apk");
                     tmp = new File(dir, "update.apk.tmp");
 
-                    conn = openFollowingRedirects(apkUrl.trim(), 10000, 30000);
-                    int code = conn.getResponseCode();
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        throw new Exception("下载失败，服务器返回 HTTP " + code);
+                    long written;
+                    long total;
+                    try (Response resp = Net.client().newCall(
+                            new Request.Builder().url(apkUrl.trim())
+                                    .header("User-Agent", USER_AGENT)
+                                    .build()).execute()) {
+                        if (!resp.isSuccessful() || resp.body() == null) {
+                            throw new Exception("下载失败，服务器返回 HTTP "
+                                    + resp.code());
+                        }
+                        total = resp.body().contentLength();
+                        written = copyWithProgress(
+                                resp.body().byteStream(), tmp, total, p);
                     }
-                    long total = conn.getContentLengthLong();
-                    long written = copyWithProgress(
-                            conn.getInputStream(), tmp, total, p);
                     if (total > 0 && written != total) {
                         throw new Exception("下载不完整（" + written + " / " + total + " 字节）");
                     }
@@ -392,8 +372,6 @@ public final class Updater {
                 } catch (final Exception e) {
                     if (tmp != null && tmp.exists()) tmp.delete();
                     postProgressError(p, describe(e));
-                } finally {
-                    if (conn != null) conn.disconnect();
                 }
             }
         }, "updater-download");
@@ -550,41 +528,21 @@ public final class Updater {
     }
 
     /**
-     * GET connection with manual redirect following (HttpURLConnection
-     * refuses http→https hops, which CDNs commonly use). Caller must
-     * disconnect. Response code is left for the caller to check.
+     * GET a text body via Net (OkHttp: IPv4-first DNS, route retry,
+     * redirect following incl. http->https hops). Throws on non-200.
      */
-    private static HttpURLConnection openFollowingRedirects(
-            String url, int connectTimeoutMs, int readTimeoutMs) throws Exception {
-        URL current = new URL(url);
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpURLConnection conn = (HttpURLConnection) current.openConnection();
-            conn.setConnectTimeout(connectTimeoutMs);
-            conn.setReadTimeout(readTimeoutMs);
-            conn.setInstanceFollowRedirects(false);
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestProperty("Accept", "application/json, */*");
-            int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_MOVED_PERM
-                    || code == HttpURLConnection.HTTP_MOVED_TEMP
-                    || code == HttpURLConnection.HTTP_SEE_OTHER
-                    || code == 307 || code == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (location == null || location.trim().isEmpty()) {
-                    throw new Exception("服务器重定向缺少目标地址");
-                }
-                current = new URL(current, location.trim());
-                if (!"http".equals(current.getProtocol())
-                        && !"https".equals(current.getProtocol())) {
-                    throw new Exception("重定向到不支持的协议：" + current.getProtocol());
-                }
-                continue;
+    private static String fetchString(String url, int maxBytes)
+            throws Exception {
+        Request req = new Request.Builder().url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json, */*")
+                .build();
+        try (Response resp = Net.client().newCall(req).execute()) {
+            if (!resp.isSuccessful() || resp.body() == null) {
+                throw new Exception("HTTP " + resp.code());
             }
-            return conn;
+            return readFully(resp.body().byteStream(), maxBytes);
         }
-        throw new Exception("重定向次数过多");
     }
 
     private static String readFully(InputStream in, int maxBytes) throws Exception {
