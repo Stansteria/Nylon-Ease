@@ -166,12 +166,4 @@ public final class AnonymousStats {
     private static String trim(String s) {
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
     }
-
-    /** One-line status for the settings page, e.g. 成功 01:40（HTTP 200）. */
-    public static String statusLine(Context ctx) {
-        SharedPreferences prefs = ctx.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String s = prefs.getString(KEY_STATUS, "");
-        return "统计上报：" + (s == null || s.isEmpty() ? "尚未上报" : s);
-    }
 }

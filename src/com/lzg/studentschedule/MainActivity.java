@@ -3017,21 +3017,6 @@ public class MainActivity extends Activity {
                 13, Theme.INK_SECONDARY, false);
         Ui.margins(verSub, this, 0, 8, 0, 0);
         verTexts.addView(verSub);
-        // v1.20: stats ping outcome in small print under the version,
-        // so a screenshot can pinpoint why reporting failed.
-        final TextView statsLine = Ui.text(this,
-                AnonymousStats.statusLine(this),
-                11, Theme.INK_SECONDARY, false);
-        Ui.margins(statsLine, this, 0, 6, 0, 0);
-        verTexts.addView(statsLine);
-        statsLine.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (statsLine.getParent() != null) {
-                    statsLine.setText(
-                            AnonymousStats.statusLine(MainActivity.this));
-                }
-            }
-        }, 4000);
         verRow.addView(verTexts, Ui.lp(0, -2, 1));
         ver.addView(verRow);
         page.addView(ver);
