@@ -23,8 +23,8 @@ import java.util.UUID;
  * author can count installs / daily actives on his own server
  * (see stats-server/ for the Cloudflare Worker that receives this).
  *
- * ENDPOINT is a placeholder: while it is empty (not yet configured)
- * this silently does nothing — no network, no error, no retry storm.
+ * ENDPOINT points at the author's deployed Cloudflare Worker
+ * (stats-server/); while empty this would silently do nothing.
  * Failures are swallowed and simply retried on a later day/launch.
  * No secret of any kind lives in the app; the stats-reading key
  * exists only as a server-side environment variable.
@@ -37,7 +37,7 @@ public final class AnonymousStats {
      * "https://nylon-ease-stats.<account>.workers.dev/ping".
      * Leave empty to disable reporting entirely.
      */
-    static final String ENDPOINT = "";
+    static final String ENDPOINT = "https://nylon-ease-stats.stansteria.workers.dev/ping";
 
     private static final String PREFS = "anonymous_stats";
     private static final String KEY_ID = "install_id";

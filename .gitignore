@@ -15,3 +15,6 @@ design-refs/
 __pycache__/
 *.pyc
 .venv/
+
+# Stats viewing secret, local only
+stats-server/.stats-secret

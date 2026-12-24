@@ -3017,12 +3017,6 @@ public class MainActivity extends Activity {
         verRow.addView(verTexts, Ui.lp(0, -2, 1));
         ver.addView(verRow);
         page.addView(ver);
-        TextView privacy = Ui.text(this,
-                "隐私：仅匿名统计安装量（随机编号 + 版本号，每天至多一次），"
-                        + "不收集任何个人信息或设备标识。",
-                12, Theme.INK_SECONDARY, false);
-        Ui.margins(privacy, this, 4, 10, 4, 0);
-        page.addView(privacy);
 
         // Data clearing
         TextView secD = Ui.label(this, "数据");
