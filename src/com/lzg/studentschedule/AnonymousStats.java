@@ -23,7 +23,7 @@ import okhttp3.Response;
  * On first launch a random UUID is generated and stored locally; it is
  * not derived from any personal information or device identifier
  * (no IMEI / Android ID / account). At most once per calendar day the
- * app POSTs {id, appVersion, platform} to {@link #ENDPOINT} so the
+ * app POSTs {id, appVersion, platform} to {@link #ENDPOINTS} so the
  * author can count installs / daily actives on his own server
  * (see stats-server/ for the Cloudflare Worker that receives this).
  *
@@ -34,6 +34,8 @@ import okhttp3.Response;
  * explicit User-Agent and fully drains the response body, and the
  * v1.22: ping goes through Net (OkHttp, IPv4-first DNS) after the
  * campus-network IPv6 blackhole timed out HttpURLConnection.
+ * v1.23: workers.dev still timed out on the author's phone even on
+ * mobile data, so pages.dev is primary and workers.dev is fallback.
  * latest outcome (time / HTTP code / exception type) is recorded in
  * prefs so the settings page can show it for diagnosis. Still
  * fire-and-forget: stats must never affect using the app.
@@ -41,8 +43,11 @@ import okhttp3.Response;
 public final class AnonymousStats {
     private AnonymousStats() {}
 
-    static final String ENDPOINT =
-            "https://nylon-ease-stats.stansteria.workers.dev/ping";
+    /** Primary first, fallback second; tried in order with retries. */
+    static final String[] ENDPOINTS = {
+            "https://nylon-ease-stats.pages.dev/ping",
+            "https://nylon-ease-stats.stansteria.workers.dev/ping",
+    };
 
     private static final String PREFS = "anonymous_stats";
     private static final String KEY_ID = "install_id";
@@ -53,7 +58,6 @@ public final class AnonymousStats {
 
     /** Fire-and-forget daily ping; safe to call on every launch/resume. */
     public static void ping(final Context ctx) {
-        if (ENDPOINT == null || ENDPOINT.trim().isEmpty()) return;
         final Context app = ctx.getApplicationContext();
         // Cheap same-day check on the calling thread so onResume
         // doesn't spawn a thread every time after success.
@@ -104,13 +108,14 @@ public final class AnonymousStats {
                 + "\",\"platform\":\"android\"}";
         byte[] body = json.getBytes(StandardCharsets.UTF_8);
 
-        String host = "";
-        try { host = new URL(ENDPOINT).getHost(); } catch (Exception ignored) {}
         String lastFailure = "未知错误";
-        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        for (String endpoint : ENDPOINTS) {
+          String host = "";
+          try { host = new URL(endpoint).getHost(); } catch (Exception ignored) {}
+          for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             try {
                 Request req = new Request.Builder()
-                        .url(ENDPOINT)
+                        .url(endpoint)
                         .header("User-Agent",
                                 "NylonEase/" + version + " (Android)")
                         .post(RequestBody.create(body,
@@ -125,7 +130,8 @@ public final class AnonymousStats {
                                 .putString(KEY_LAST_DAY, today)
                                 .putString(KEY_STATUS,
                                         "成功 " + clock()
-                                                + "（HTTP " + code + "）")
+                                                + "（HTTP " + code
+                                                + " @ " + host + "）")
                                 .apply();
                         return;
                     }
@@ -142,9 +148,14 @@ public final class AnonymousStats {
                     Thread.sleep(attempt == 1 ? 2000 : 5000);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    break;
+                    prefs.edit()
+                            .putString(KEY_STATUS,
+                                    "失败 " + clock() + "（" + lastFailure + "）")
+                            .apply();
+                    return;
                 }
             }
+          }
         }
         prefs.edit()
                 .putString(KEY_STATUS,
