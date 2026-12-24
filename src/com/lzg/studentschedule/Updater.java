@@ -186,18 +186,19 @@ public final class Updater {
 
     // ------------------------------------------------- GitHub Releases
 
-    /** Default update source: the author's GitHub repo releases.
-     *  The repo must exist and publish a Release with an .apk asset
-     *  (tag like "v0.9" or "v0.9.0") for auto-update to find it. */
+    /** Update source: the author's GitHub repo releases. The primary
+     *  channel is the public Atom feed (v1.21): api.github.com limits
+     *  unauthenticated calls to 60/hour/IP, which shared campus/NAT
+     *  IPs exhaust easily ("GitHub 接口限流"). The API is kept only
+     *  as a silent fallback; its failures never reach the user. */
     public static final String GITHUB_LATEST_RELEASE_URL =
-            "https://api.github.com/repos/Stansteria/nylon-ease"
-                    + "/releases/latest";
+            UpdateFeed.API_LATEST_URL;
 
     /**
-     * Check GitHub Releases for a newer version: parse tag_name as
-     * the version, pick the first .apk asset's browser_download_url,
-     * use the release body as notes. A 404 means the repo/release
-     * does not exist yet and is reported as such, not as a crash.
+     * Check GitHub Releases for a newer formal version. Atom feed
+     * first (tag + notes parsed, APK URL built from the naming
+     * rule), API as fallback (first .apk asset). Only formal
+     * releases (x&gt;=1) with a larger y prompt an update.
      */
     public static void checkGithub(final Context ctx,
                                    final CheckCallback cb) {
@@ -205,92 +206,114 @@ public final class Updater {
         final Context app = ctx != null ? ctx.getApplicationContext() : null;
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
-                HttpURLConnection conn = null;
+                UpdateInfo info = null;
                 try {
-                    conn = openFollowingRedirects(
-                            GITHUB_LATEST_RELEASE_URL, 8000, 8000);
-                    int code = conn.getResponseCode();
-                    if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                        throw new Exception("GitHub 上还没有发布版本"
-                                + "（仓库 Stansteria/nylon-ease 尚未创建"
-                                + "或没有 Release）");
-                    }
-                    if (code == 403 || code == 429) {
-                        throw new Exception("GitHub 接口限流，"
-                                + "请过一会儿再试");
-                    }
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        throw new Exception("更新源返回 HTTP " + code);
-                    }
-                    String body = readFully(conn.getInputStream(),
-                            MAX_MANIFEST_BYTES * 4);
-                    JSONObject json = new JSONObject(body);
-                    UpdateInfo info = new UpdateInfo();
-                    info.versionName = json.optString("tag_name", "")
-                            .replaceFirst("^[vV]", "").trim();
-                    info.notes = json.optString("body", "");
-                    JSONArray assets = json.optJSONArray("assets");
-                    if (assets != null) {
-                        for (int i = 0; i < assets.length(); i++) {
-                            JSONObject a = assets.optJSONObject(i);
-                            if (a == null) continue;
-                            String name = a.optString("name", "")
-                                    .toLowerCase(java.util.Locale.US);
-                            if (name.endsWith(".apk")) {
-                                info.apkUrl = a.optString(
-                                        "browser_download_url", "").trim();
-                                break;
-                            }
-                        }
-                    }
-                    if (info.versionName.isEmpty()) {
-                        throw new Exception("最新 Release 缺少版本号标签");
-                    }
-                    String current = app != null
-                            ? currentVersionName(app) : "";
-                    // Version rule (v0.10): x.y, x=0 beta / x=1
-                    // formal, y increments every build and is shared
-                    // between beta and formal. Updates are pushed
-                    // only for formal releases (x >= 1) whose y is
-                    // greater than the installed y — a beta tag
-                    // (v0.11) never prompts, v1.11 does.
-                    final boolean hasUpdate =
-                            isFormalUpdate(info.versionName, current);
-                    if (hasUpdate && info.apkUrl.isEmpty()) {
-                        throw new Exception("新版本 Release 里没有 APK 文件");
-                    }
-                    final UpdateInfo result = info;
-                    MAIN.post(new Runnable() {
-                        @Override public void run() {
-                            cb.onResult(result, hasUpdate);
-                        }
-                    });
-                } catch (final Exception e) {
-                    postError(cb, "检查更新失败：" + describe(e));
-                } finally {
-                    if (conn != null) conn.disconnect();
+                    info = fetchFromAtom();
+                } catch (Exception ignored) {
+                    // Fall through to the API channel silently.
                 }
+                if (info == null) {
+                    try {
+                        info = fetchFromApi();
+                    } catch (Exception ignored) {
+                        // Both channels failed: friendly message below.
+                    }
+                }
+                if (info == null || info.versionName.isEmpty()) {
+                    postError(cb, "网络不太好，稍后再试");
+                    return;
+                }
+                String current = app != null
+                        ? currentVersionName(app) : "";
+                final boolean hasUpdate =
+                        isFormalUpdate(info.versionName, current);
+                if (hasUpdate && info.apkUrl.isEmpty()) {
+                    postError(cb, "新版本暂时无法下载，稍后再试");
+                    return;
+                }
+                final UpdateInfo result = info;
+                MAIN.post(new Runnable() {
+                    @Override public void run() {
+                        cb.onResult(result, hasUpdate);
+                    }
+                });
             }
         }, "updater-github");
         t.setDaemon(true);
         t.start();
     }
 
+    /** Primary channel: releases.atom (not API-rate-limited). */
+    private static UpdateInfo fetchFromAtom() throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = openFollowingRedirects(UpdateFeed.ATOM_URL, 8000, 8000);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                throw new Exception("atom HTTP " + conn.getResponseCode());
+            }
+            String body = readFully(conn.getInputStream(),
+                    MAX_MANIFEST_BYTES * 4);
+            UpdateFeed.Entry e = UpdateFeed.parseAtom(body);
+            if (e == null) throw new Exception("atom parse failed");
+            UpdateInfo info = new UpdateInfo();
+            info.versionName = e.version;
+            info.notes = e.notes;
+            info.apkUrl = UpdateFeed.apkUrlFor(e.version);
+            return info;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** Fallback channel: REST API latest release (rate-limited). */
+    private static UpdateInfo fetchFromApi() throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = openFollowingRedirects(
+                    UpdateFeed.API_LATEST_URL, 8000, 8000);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                // Includes 403/429 rate limiting: stay silent, the
+                // caller turns total failure into a friendly message.
+                throw new Exception("api HTTP " + conn.getResponseCode());
+            }
+            String body = readFully(conn.getInputStream(),
+                    MAX_MANIFEST_BYTES * 4);
+            JSONObject json = new JSONObject(body);
+            UpdateInfo info = new UpdateInfo();
+            info.versionName = json.optString("tag_name", "")
+                    .replaceFirst("^[vV]", "").trim();
+            info.notes = json.optString("body", "");
+            JSONArray assets = json.optJSONArray("assets");
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject a = assets.optJSONObject(i);
+                    if (a == null) continue;
+                    String name = a.optString("name", "")
+                            .toLowerCase(java.util.Locale.US);
+                    if (name.endsWith(".apk")) {
+                        info.apkUrl = a.optString(
+                                "browser_download_url", "").trim();
+                        break;
+                    }
+                }
+            }
+            if (info.apkUrl.isEmpty() && !info.versionName.isEmpty()) {
+                info.apkUrl = UpdateFeed.apkUrlFor(info.versionName);
+            }
+            return info;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /** Parse "x.y" (tolerates v-prefix / (beta) suffix). */
     static int[] parseXY(String v) {
-        if (v == null) return new int[]{0, 0};
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(\\d+)\\.(\\d+)").matcher(v);
-        if (!m.find()) return new int[]{0, 0};
-        return new int[]{Integer.parseInt(m.group(1)),
-                Integer.parseInt(m.group(2))};
+        return UpdateFeed.parseXY(v);
     }
 
     /** True only for a formal (x>=1) release with a larger y. */
     static boolean isFormalUpdate(String remote, String current) {
-        int[] r = parseXY(remote);
-        int[] c = parseXY(current);
-        return r[0] >= 1 && r[1] > c[1];
+        return UpdateFeed.isFormalUpdate(remote, current);
     }
 
     /** Compare dotted numeric versions ("0.10" > "0.9"). */

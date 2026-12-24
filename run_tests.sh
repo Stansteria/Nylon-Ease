@@ -8,5 +8,7 @@ mkdir -p build/test-classes
 javac -encoding UTF-8 -d build/test-classes \
   src/com/lzg/studentschedule/BlockDetector.java \
   src/com/lzg/studentschedule/CropPreprocess.java \
-  src/com/lzg/studentschedule/TimetableParser.java test/ParserTest.java
+  src/com/lzg/studentschedule/TimetableParser.java \
+  src/com/lzg/studentschedule/UpdateFeed.java test/ParserTest.java test/UpdateFeedTest.java
 java -Dfile.encoding=UTF-8 -cp build/test-classes ParserTest
+java -Dfile.encoding=UTF-8 -cp build/test-classes UpdateFeedTest
