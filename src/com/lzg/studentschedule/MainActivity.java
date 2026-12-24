@@ -3012,7 +3012,6 @@ public class MainActivity extends Activity {
         verTexts.addView(Ui.brand(this, "Nylon Ease", 22, Theme.PURPLE_DEEP));
         TextView verSub = Ui.text(this,
                 "版本 " + Updater.currentVersionName(this)
-                        + "（" + Updater.currentVersionCode(this) + "）"
                         + " · 需 Android 14 或更高",
                 13, Theme.INK_SECONDARY, false);
         Ui.margins(verSub, this, 0, 8, 0, 0);

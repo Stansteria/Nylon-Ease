@@ -52,6 +52,7 @@ public final class AnonymousStats {
     private static final String PREFS = "anonymous_stats";
     private static final String KEY_ID = "install_id";
     private static final String KEY_LAST_DAY = "last_ping_day";
+    private static final String KEY_LAST_VERSION = "last_ping_version";
     private static final String KEY_STATUS = "last_status";
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
     private static final int MAX_ATTEMPTS = 3;
@@ -63,7 +64,11 @@ public final class AnonymousStats {
         // doesn't spawn a thread every time after success.
         SharedPreferences prefs = app.getSharedPreferences(
                 PREFS, Context.MODE_PRIVATE);
-        if (today().equals(prefs.getString(KEY_LAST_DAY, ""))) return;
+        // Report once per day, and again right after an update so
+        // the dashboard's version distribution stays current.
+        if (today().equals(prefs.getString(KEY_LAST_DAY, ""))
+                && currentVersion(app).equals(
+                        prefs.getString(KEY_LAST_VERSION, ""))) return;
         if (!IN_FLIGHT.compareAndSet(false, true)) return;
         new Thread(new Runnable() {
             @Override public void run() {
@@ -74,6 +79,16 @@ public final class AnonymousStats {
                 }
             }
         }).start();
+    }
+
+    private static String currentVersion(Context app) {
+        try {
+            PackageInfo info = app.getPackageManager()
+                    .getPackageInfo(app.getPackageName(), 0);
+            if (info.versionName != null) return info.versionName;
+        } catch (Exception ignored) {
+        }
+        return "unknown";
     }
 
     private static String today() {
@@ -90,18 +105,14 @@ public final class AnonymousStats {
         SharedPreferences prefs = app.getSharedPreferences(
                 PREFS, Context.MODE_PRIVATE);
         String today = today();
-        if (today.equals(prefs.getString(KEY_LAST_DAY, ""))) return;
+        String version = currentVersion(app);
+        if (today.equals(prefs.getString(KEY_LAST_DAY, ""))
+                && version.equals(
+                        prefs.getString(KEY_LAST_VERSION, ""))) return;
         String id = prefs.getString(KEY_ID, "");
         if (id == null || id.isEmpty()) {
             id = UUID.randomUUID().toString();
             prefs.edit().putString(KEY_ID, id).apply();
-        }
-        String version = "unknown";
-        try {
-            PackageInfo info = app.getPackageManager()
-                    .getPackageInfo(app.getPackageName(), 0);
-            if (info.versionName != null) version = info.versionName;
-        } catch (Exception ignored) {
         }
         String json = "{\"id\":\"" + id
                 + "\",\"appVersion\":\"" + version
@@ -128,6 +139,7 @@ public final class AnonymousStats {
                     if (code >= 200 && code < 300) {
                         prefs.edit()
                                 .putString(KEY_LAST_DAY, today)
+                                .putString(KEY_LAST_VERSION, version)
                                 .putString(KEY_STATUS,
                                         "成功 " + clock()
                                                 + "（HTTP " + code
