@@ -1,0 +1,285 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.lzg.studentschedule">
+
+    <!-- Required by ML Kit's bundled telemetry transport; OCR itself is
+         fully on-device and the timetable photo is never uploaded. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- In-app update: install a downloaded / locally picked APK. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Restore the time-of-day icon alarm after reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Exact boundary alarms so the time-of-day icon flips on time
+         (inexact alarms are deferred by Doze / OEM battery savers).
+         Auto-granted; this is a personal sideloaded app. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Tab-switch haptic feedback (v0.10). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Package visibility for the author card deep links. -->
+    <queries>
+        <package android:name="com.xingin.xhs" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="xhsdiscover" />
+        </intent>
+    </queries>
+    <permission
+        android:name="com.lzg.studentschedule.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:protectionLevel="signature" />
+    <uses-permission
+        android:name="com.lzg.studentschedule.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_nylon_laptop"
+        android:roundIcon="@mipmap/ic_nylon_laptop_round"
+        android:theme="@style/AppTheme"
+        android:allowBackup="true"
+        android:extractNativeLibs="true"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- Time-of-day launcher icons (v0.6): exactly one alias is
+             enabled at a time by IconSwitcher. IconLaptop is the
+             manifest default shown before first launch. -->
+        <activity-alias android:name=".IconSleepy" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_sleepy"
+            android:roundIcon="@mipmap/ic_nylon_sleepy_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconReading" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_reading"
+            android:roundIcon="@mipmap/ic_nylon_reading_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconEating" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_eating"
+            android:roundIcon="@mipmap/ic_nylon_eating_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconLaptop" android:targetActivity=".MainActivity"
+            android:enabled="true" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_laptop"
+            android:roundIcon="@mipmap/ic_nylon_laptop_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconFun" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_fun"
+            android:roundIcon="@mipmap/ic_nylon_fun_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconLibrary" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_library"
+            android:roundIcon="@mipmap/ic_nylon_library_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconBedtime" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_bedtime"
+            android:roundIcon="@mipmap/ic_nylon_bedtime_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".IconAllnight" android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_nylon_allnight"
+            android:roundIcon="@mipmap/ic_nylon_allnight_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <receiver
+            android:name=".IconSwitchReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.lzg.studentschedule.ICON_SWITCH" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".Widgets$TodayWidget"
+            android:exported="true"
+            android:label="@string/widget_today_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today_info" />
+        </receiver>
+
+        <receiver
+            android:name=".Widgets$NextWidget"
+            android:exported="true"
+            android:label="@string/widget_next_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_next_info" />
+        </receiver>
+
+        <receiver
+            android:name=".Widgets$ScheduleWidget"
+            android:exported="true"
+            android:label="@string/widget_schedule_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_schedule_info" />
+        </receiver>
+
+        <receiver
+            android:name=".Widgets$TodoWidget"
+            android:exported="true"
+            android:label="@string/widget_todo_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_todo_info" />
+        </receiver>
+
+        <receiver
+            android:name=".Widgets$TimetableWidget"
+            android:exported="true"
+            android:label="@string/widget_timetable_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.lzg.studentschedule.TT_PREV_DAY" />
+                <action android:name="com.lzg.studentschedule.TT_NEXT_DAY" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_timetable_info" />
+        </receiver>
+
+        <!-- Scrollable widget lists (日程 / 课程表, v0.9) -->
+        <service
+            android:name=".Widgets$ListService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.lzg.studentschedule.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- ML Kit init + component discovery (merged from library manifests) -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="com.lzg.studentschedule.mlkitinitprovider"
+            android:exported="false"
+            android:initOrder="99" />
+        <service
+            android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+            android:directBootAware="true"
+            android:exported="false">
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.common.internal.CommonComponentRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.vision.common.internal.VisionCommonRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.mlkit.vision.text.internal.TextRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+        </service>
+
+        <!-- AndroidX Startup (merged) -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="com.lzg.studentschedule.androidx-startup"
+            android:exported="false">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                android:value="androidx.startup" />
+            <meta-data
+                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+                android:value="androidx.startup" />
+        </provider>
+
+        <!-- Play services base (merged) -->
+        <activity
+            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
+        <meta-data
+            android:name="com.google.android.gms.version"
+            android:value="@integer/google_play_services_version" />
+
+        <!-- Data transport (merged, ML Kit telemetry) -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            android:exported="false">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                android:value="cct" />
+        </service>
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

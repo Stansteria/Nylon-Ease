@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 日程 widget (v0.9): today's events in a scrollable ListView
+     (RemoteViewsService), frosted translucent background. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingLeft="16dp" android:paddingRight="16dp"
+        android:paddingTop="13dp" android:paddingBottom="12dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_label"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="日程" android:textSize="15sp" android:textStyle="bold"
+                android:textColor="#FF1E1A2C"/>
+            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_date"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:text="今天" android:textSize="13sp" android:textStyle="bold"
+                android:textColor="#FF8A6414"/>
+            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_count"
+                android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:gravity="end"
+                android:maxLines="1" android:ellipsize="end"
+                android:text="" android:textSize="12sp"
+                android:textColor="#FF544C6C"/>
+        </LinearLayout>
+
+        <ListView android:id="@+id/widget_sched_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="6dp"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbars="none"
+            android:fadingEdge="vertical"
+            android:requiresFadingEdge="vertical"/>
+
+        <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_empty"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="今天没有日程" android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="#FF1E1A2C"/>
+    </LinearLayout>
+
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_plus"
+        android:layout_width="34dp" android:layout_height="34dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginRight="12dp" android:layout_marginBottom="12dp"
+        android:background="@drawable/widget_plus"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:text="+" android:textSize="20sp" android:textStyle="bold"
+        android:textColor="#FFFFFFFF"/>
+</FrameLayout>

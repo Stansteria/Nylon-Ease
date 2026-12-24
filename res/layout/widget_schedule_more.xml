@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView android:fontFamily="@font/nylon" xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_sched_more_text"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingLeft="2dp" android:paddingTop="1dp"
+    android:maxLines="1" android:ellipsize="end"
+    android:text="+1 项" android:textSize="11sp" android:textStyle="bold"
+    android:textColor="#FF8A6414"/>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Round purple "+" button (v0.8 light-purple widgets). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <gradient android:startColor="#FF7C5CB5" android:endColor="#FF5B348F"
+        android:angle="315"/>
+</shape>

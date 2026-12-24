@@ -1,0 +1,13 @@
+Fonts in this app (res/font/nylon_regular.ttf, nylon_bold.ttf) are
+merged subsets of:
+
+- Fredoka (Latin/digits), Copyright 2016 The Fredoka Project
+  Authors (https://github.com/hafontia/Fredoka-One)
+- ZCOOL KuaiLe / 站酷快乐体 (Chinese), Copyright 2018 The ZCOOL
+  KuaiLe Project Authors (https://github.com/googlefonts/zcool-kuaile)
+
+Both are licensed under the SIL Open Font License 1.1
+(https://openfontlicense.org). Full licence texts and font
+sources are kept in assets-src/fonts/ (OFL-Fredoka.txt,
+OFL-ZCOOLKuaiLe.txt) in the source project; subsetting/merging
+was done with fonttools, see tools/make_fonts.py.

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One extra todo row under the headline todo. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingTop="4dp" android:paddingBottom="4dp">
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_row_ring"
+        android:layout_width="13dp" android:layout_height="13dp"
+        android:background="@drawable/widget_ring_dim"/>
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_row_title"
+        android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:layout_marginLeft="8dp"
+        android:maxLines="1" android:ellipsize="end"
+        android:text="待办" android:textSize="14sp"
+        android:textColor="#FF1E1A2C"/>
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_row_meta"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginLeft="8dp"
+        android:maxLines="1" android:ellipsize="end"
+        android:text="今天" android:textSize="12sp"
+        android:textColor="#FF6E6390"/>
+</LinearLayout>

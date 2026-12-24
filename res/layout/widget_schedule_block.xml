@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One event block in the five-day strip. Outer padding = gap between
+     blocks (margins on added RemoteViews roots are not always honoured). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingBottom="4dp">
+    <LinearLayout android:id="@+id/widget_sched_block"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="@drawable/widget_block"
+        android:paddingLeft="6dp" android:paddingRight="6dp"
+        android:paddingTop="5dp" android:paddingBottom="5dp">
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_dot"
+                android:layout_width="7dp" android:layout_height="7dp"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/widget_dot"/>
+            <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_title"
+                android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:layout_marginLeft="5dp"
+                android:maxLines="2" android:ellipsize="end"
+                android:lineSpacingMultiplier="1.05"
+                android:text="日程" android:textSize="12sp" android:textStyle="bold"
+                android:textColor="#FF1E1A2C"/>
+        </LinearLayout>
+        <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_time"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:maxLines="1" android:ellipsize="end"
+            android:text="08:30" android:textSize="10sp"
+            android:textColor="#FF544C6C"/>
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,17 @@
+# Signing keys must never be published
+*.keystore
+*.jks
+
+# Build outputs and old APKs (APKs go to GitHub Releases, not the repo)
+build/
+*.apk
+*.apk.idsig
+
+# Personal test material: real timetable screenshots and design references
+test-fixtures/
+design-refs/
+
+# Local tooling caches
+__pycache__/
+*.pyc
+.venv/

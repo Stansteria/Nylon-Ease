@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Empty placeholder for a day without events: plain space, no box (v0.5 simplify). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingBottom="4dp">
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_sched_grid"
+        android:layout_width="match_parent" android:layout_height="40dp"
+/>
+</LinearLayout>

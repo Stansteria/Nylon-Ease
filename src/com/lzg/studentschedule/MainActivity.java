@@ -1,0 +1,2836 @@
+package com.lzg.studentschedule;
+
+import android.app.Activity;
+import android.app.DatePickerDialog;
+import android.app.Dialog;
+import android.app.TimePickerDialog;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.ArrayAdapter;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+
+/**
+ * Nylon Ease — student schedule: today / timetable / events / todos /
+ * settings, starring Nylon the little purple devil. Light purple +
+ * gold liquid-glass UI, spring motion, torn-paper opening CG,
+ * time-of-day launcher icon. Android 14+.
+ */
+public class MainActivity extends Activity {
+    private static final int TAB_TODAY = 0, TAB_TABLE = 1, TAB_EVENTS = 2,
+            TAB_TODOS = 3, TAB_SETTINGS = 4;
+    private static final int REQ_PICK_IMAGE = 42;
+    private static final String[] TAB_NAMES = {"今天", "课程表", "日程", "待办", "设置"};
+    private static final String[] WD_NAMES = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+
+    private Db db;
+    private FrameLayout content;
+    private FrameLayout tabBar;
+    private View tabIndicator;
+    private ImageView skateView;
+    private float skatePrevX;
+    // Skateboard facing locks to the last slide direction (v0.9):
+    // slide left -> keeps facing left, slide right -> facing right.
+    private static int skateDir = 1;
+    private Spring.Animation skateAnim;
+    // Nylon peek / reminder overlays (events + todos, v0.9).
+    private final Handler overlayHandler = new Handler(Looper.getMainLooper());
+    private View nylonOverlay;
+    private static long lastEventPeekMs;
+    private static long lastTodoRemindMs;
+    private TextView[] tabLabels;
+    private int currentTab = TAB_TODAY;
+    private View heroView;
+    private Glass.GoldFlowDrawable heroGold;
+    private FrameLayout rootView;
+    private final boolean[] enteredTabs = new boolean[5];
+    private TextView heroChip;
+    private String todaySignature = "";
+    // todos state
+    private boolean showDoneTodos;
+    private LinearLayout todoListBox;
+    private LinearLayout doneBox;
+    private TextView todoSubtitle;
+    private View undoBar;
+    private final Handler undoHandler = new Handler(Looper.getMainLooper());
+    private final Handler ticker = new Handler(Looper.getMainLooper());
+    private Runnable tickRunnable;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        db = Db.get(this);
+        IconSwitcher.applyAndSchedule(this);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+
+        FrameLayout root = new FrameLayout(this);
+        rootView = root;
+        root.addView(new Ui.AmbientView(this),
+                new FrameLayout.LayoutParams(-1, -1));
+
+        content = new FrameLayout(this);
+        root.addView(content, new FrameLayout.LayoutParams(-1, -1));
+
+        root.addView(buildTabBar());
+        // Skateboarding Nylon rides on top of the tab indicator pill.
+        skateView = new ImageView(this);
+        skateView.setImageResource(R.drawable.nylon_pet_skate);
+        skateView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        skateView.setElevation(0f);
+        FrameLayout.LayoutParams skateLp = new FrameLayout.LayoutParams(
+                Ui.dpi(this, 54), Ui.dpi(this, 40));
+        skateLp.gravity = Gravity.BOTTOM | Gravity.LEFT;
+        // Floating oval bar: 16dp gap + 74dp tall; the skateboard
+        // rides just above the indicator capsule.
+        skateLp.bottomMargin = Ui.dpi(this, 78);
+        skateView.setScaleX(skateDir);
+        skateView.setLayoutParams(skateLp);
+        root.addView(skateView);
+        setContentView(root);
+        int startTab = getIntent() != null
+                ? getIntent().getIntExtra("tab", TAB_TODAY) : TAB_TODAY;
+        showPage(startTab, false);
+
+        // Opening CG on cold start from the launcher (not widget taps):
+        // deep-purple paper tears open the white NYLON, then the whole
+        // sheet tears apart to reveal this homepage. Tap to skip.
+        boolean fromWidget = getIntent() != null && getIntent().hasExtra("tab");
+        if (saved == null && !fromWidget) {
+            final SplashView[] splashRef = new SplashView[1];
+            SplashView splash = new SplashView(this, new Runnable() {
+                @Override public void run() {
+                    // Tear finished: the homepage is already revealed
+                    // beneath the paper, so just remove the overlay —
+                    // no fade (that would flash the paper back in).
+                    final SplashView sp = splashRef[0];
+                    if (sp != null && sp.getParent() != null) {
+                        ((FrameLayout) sp.getParent()).removeView(sp);
+                    }
+                }
+            });
+            splashRef[0] = splash;
+            root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
+            splash.start();
+        }
+
+        tickRunnable = new Runnable() {
+            @Override public void run() {
+                // v0.7 refresh fix: do NOT rebuild the whole Today page
+                // every minute (that replayed entrance springs and
+                // reset scroll = the visible "screen refresh"). Only
+                // the countdown chip text updates in place; a full
+                // rebuild happens only when the current/next course
+                // identity actually changes.
+                if (currentTab == TAB_TODAY) {
+                    String sig = todaySignature();
+                    if (!sig.equals(todaySignature)) {
+                        showPage(TAB_TODAY, false);
+                    } else if (heroChip != null) {
+                        String txt = heroChipText();
+                        if (txt != null && !txt.equals(heroChip.getText().toString())) {
+                            heroChip.setText(txt);
+                        }
+                    }
+                }
+                ticker.postDelayed(this, 60_000);
+            }
+        };
+        ticker.postDelayed(tickRunnable, 60_000);
+    }
+
+    @Override protected void onPause() {
+        // No minute ticker while backgrounded (energy, v0.10).
+        ticker.removeCallbacks(tickRunnable);
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        ticker.removeCallbacks(tickRunnable);
+        super.onDestroy();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.hasExtra("tab")) {
+            showPage(intent.getIntExtra("tab", TAB_TODAY), true);
+        }
+    }
+
+    @Override public void onConfigurationChanged(
+            android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Rebuild so the timetable grid re-fits width/height to the
+        // new orientation; current tab and data are preserved.
+        showPage(currentTab, false);
+        tabBar.post(new Runnable() {
+            @Override public void run() { moveIndicator(currentTab, false); }
+        });
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        ticker.removeCallbacks(tickRunnable);
+        ticker.postDelayed(tickRunnable, 60_000);
+        // IconSwitcher now no-ops when the period is unchanged, and
+        // widgets refresh on data change + their own 30-min period —
+        // refreshing everything on every resume contributed to the
+        // perceived screen refresh (v0.7).
+        IconSwitcher.applyAndSchedule(this);
+    }
+
+    /** Identity of what the Today hero shows (not the minute count). */
+    private String todaySignature() {
+        Calendar now = Calendar.getInstance();
+        int wd = Db.weekdayOf(now);
+        int nowMin = now.get(Calendar.HOUR_OF_DAY) * 60
+                + now.get(Calendar.MINUTE);
+        long cur = -1, nxt = -1;
+        for (Db.Course c : db.coursesOnWeekday(wd)) {
+            if (nowMin >= c.startMin && nowMin < c.endMin) cur = c.id;
+            else if (c.startMin > nowMin && nxt < 0) nxt = c.id;
+        }
+        return Db.fmtDate(now) + "|" + cur + "|" + nxt + "|"
+                + db.openTodoCount();
+    }
+
+    private String heroChipText() {
+        Calendar now = Calendar.getInstance();
+        int wd = Db.weekdayOf(now);
+        int nowMin = now.get(Calendar.HOUR_OF_DAY) * 60
+                + now.get(Calendar.MINUTE);
+        for (Db.Course c : db.coursesOnWeekday(wd)) {
+            if (nowMin >= c.startMin && nowMin < c.endMin) {
+                return "正在上课 · 还剩 " + (c.endMin - nowMin) + " 分钟";
+            }
+            if (c.startMin > nowMin) {
+                int diff = c.startMin - nowMin;
+                String when = diff >= 60
+                        ? (diff / 60) + " 小时 " + (diff % 60) + " 分钟后"
+                        : diff + " 分钟后";
+                return "下一节课 · " + when;
+            }
+        }
+        return null;
+    }
+
+    private void changed() {
+        Widgets.refreshAll(this);
+        showPage(currentTab, false);
+    }
+
+    // ---------- tab bar ----------
+    private View buildTabBar() {
+        tabBar = new FrameLayout(this);
+        // v0.10: back to the floating oval bar (user reversed the
+        // v0.9 merge-with-bottom), remade as a liquid-glass bubble
+        // capsule after the reference photo: translucent milky
+        // fill, specular band on top, luminous rim, soft purple
+        // shadow so it floats above the page.
+        tabBar.setBackground(Glass.bubble(this, Theme.GLASS_STRONG, true));
+        tabBar.setElevation(0f);
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                -1, Ui.dpi(this, 74));
+        barLp.gravity = Gravity.BOTTOM;
+        barLp.setMargins(Ui.dpi(this, 20), 0, Ui.dpi(this, 20),
+                Ui.dpi(this, 16));
+        tabBar.setLayoutParams(barLp);
+
+        tabIndicator = new View(this);
+        // Selected capsule: deeper purple bubble, convex highlight;
+        // black bold label on top stays readable.
+        tabIndicator.setBackground(Glass.bubble(this,
+                Color.rgb(198, 176, 240), true));
+        tabIndicator.setElevation(0f);
+        tabBar.addView(tabIndicator,
+                new FrameLayout.LayoutParams(10, Ui.dpi(this, 56)));
+
+        LinearLayout row = Ui.row(this);
+        tabLabels = new TextView[TAB_NAMES.length];
+        for (int i = 0; i < TAB_NAMES.length; i++) {
+            final int tab = i;
+            // Task-bar labels stay black and bold; the glass indicator
+            // and a spring scale mark the selected tab.
+            TextView t = Ui.text(this, TAB_NAMES[i], 15, Color.BLACK, true);
+            t.setGravity(Gravity.CENTER);
+            t.setElevation(0f);
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    // Haptic tick on every menu tap (v0.10): stronger
+                    // when switching, a whisper on the current tab.
+                    vibrate(tab != currentTab ? 22 : 10,
+                            tab != currentTab ? 110 : 60);
+                    if (tab != currentTab) showPage(tab, true);
+                }
+            });
+            tabLabels[i] = t;
+            row.addView(t, Ui.lp(0, -1, 1));
+        }
+        FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(
+                -1, Ui.dpi(this, 62));
+        rowLp.gravity = Gravity.TOP;
+        rowLp.topMargin = Ui.dpi(this, 2);
+        tabBar.addView(row, rowLp);
+        row.bringToFront(); // labels always above the indicator pill
+
+        tabBar.post(new Runnable() {
+            @Override public void run() { moveIndicator(currentTab, false); }
+        });
+        return tabBar;
+    }
+
+    /** Short, crisp vibration-motor feedback (VIBRATE permission). */
+    private void vibrate(long ms, int amplitude) {
+        try {
+            android.os.Vibrator vib;
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.os.VibratorManager vm = (android.os.VibratorManager)
+                        getSystemService(VIBRATOR_MANAGER_SERVICE);
+                vib = vm != null ? vm.getDefaultVibrator() : null;
+            } else {
+                vib = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+            }
+            if (vib == null || !vib.hasVibrator()) return;
+            vib.vibrate(android.os.VibrationEffect.createOneShot(
+                    ms, amplitude));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void moveIndicator(int tab, boolean animate) {
+        int barW = tabBar.getWidth();
+        if (barW == 0) return;
+        int seg = barW / TAB_NAMES.length;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tabIndicator.getLayoutParams();
+        lp.width = seg - Ui.dpi(this, 10);
+        lp.height = Ui.dpi(this, 56);
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.topMargin = Ui.dpi(this, 5);
+            lp.leftMargin = Ui.dpi(this, 5);
+        tabIndicator.setLayoutParams(lp);
+        float target = tab * seg;
+        if (skateView != null) {
+            FrameLayout.LayoutParams slp =
+                    (FrameLayout.LayoutParams) skateView.getLayoutParams();
+            slp.leftMargin = Ui.dpi(this, 20) + seg / 2 - Ui.dpi(this, 27);
+            skateView.setLayoutParams(slp);
+        }
+        if (animate) {
+            final float from = tabIndicator.getTranslationX();
+            skatePrevX = from;
+            // Facing locks to the slide direction for the whole
+            // ride and stays that way after stopping (v0.9). The
+            // old code flipped on instantaneous velocity, so the
+            // spring overshoot flipped it back, and Spring.pop
+            // reset scaleX to +1 — left slides ended facing right.
+            if (target > from + 1f) skateDir = 1;
+            else if (target < from - 1f) skateDir = -1;
+            if (skateView != null) skateView.setScaleX(skateDir);
+            if (skateAnim != null) skateAnim.cancel();
+            skateAnim = Spring.animate(from, target, 0f,
+                    Theme.SPRING_STIFFNESS, Theme.SPRING_DAMPING,
+                    new Spring.Update() {
+                        @Override public void onUpdate(float v) {
+                            tabIndicator.setTranslationX(v);
+                            if (skateView != null) {
+                                float vel = v - skatePrevX;
+                                skatePrevX = v;
+                                skateView.setTranslationX(v);
+                                skateView.setScaleX(skateDir);
+                                float lean = Math.max(-14f,
+                                        Math.min(14f, vel * 0.45f));
+                                skateView.setRotation(lean);
+                                float hop = Math.min(1f,
+                                        Math.abs(vel) / 26f);
+                                skateView.setTranslationY(
+                                        -Ui.dpi(MainActivity.this, 5) * hop);
+                            }
+                        }
+                    }, new Spring.Done() {
+                        @Override public void onDone() {
+                            if (skateView == null) return;
+                            skateView.setRotation(0f);
+                            skateView.setTranslationY(0f);
+                            // Landing pop that preserves facing.
+                            Spring.animate(0.82f, 1f, 420f, 0.55f,
+                                    new Spring.Update() {
+                                        @Override public void onUpdate(float v) {
+                                            skateView.setScaleX(skateDir * v);
+                                            skateView.setScaleY(v);
+                                        }
+                                    });
+                        }
+                    });
+        } else {
+            tabIndicator.setTranslationX(target);
+            if (skateView != null) {
+                skateView.setTranslationX(target);
+                skateView.setRotation(0f);
+                skateView.setTranslationY(0f);
+                skateView.setScaleX(skateDir);
+                skateView.setScaleY(1f);
+            }
+        }
+        for (int i = 0; i < TAB_NAMES.length; i++) {
+            // Selected AND unselected labels: black, bold, fully opaque —
+            // in the resting state after the spring settles too.
+            tabLabels[i].setTextColor(Color.BLACK);
+            tabLabels[i].setAlpha(1f);
+            final TextView label = tabLabels[i];
+            final float targetScale = i == tab ? 1.08f : 1f;
+            Spring.animate(label.getScaleX(), targetScale,
+                    Theme.SPRING_STIFFNESS, Theme.SPRING_DAMPING,
+                    new Spring.Update() {
+                        @Override public void onUpdate(float v) {
+                            label.setScaleX(v);
+                            label.setScaleY(v);
+                        }
+                    });
+        }
+    }
+
+    // ---------- page dispatch ----------
+    private void showPage(int tab, boolean animateTab) {
+        currentTab = tab;
+        hideNylonOverlay(false);
+        overlayHandler.removeCallbacksAndMessages(null);
+        moveIndicator(tab, animateTab);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout page = Ui.column(this);
+        int pad = Ui.dpi(this, Theme.PAGE_PADDING);
+        page.setPadding(pad, Ui.dpi(this, 64), pad, Ui.dpi(this, 140));
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        content.removeAllViews();
+        content.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+
+        heroView = null;
+        heroGold = null;
+        switch (tab) {
+            case TAB_TODAY: buildToday(page); break;
+            case TAB_TABLE: buildTimetable(page); break;
+            case TAB_EVENTS: buildEvents(page); break;
+            case TAB_SETTINGS: buildSettings(page); break;
+            default: buildTodos(page); break;
+        }
+        // Home hero oval reacts to scrolling: gentle scale/parallax and
+        // the gold edge-flow phase follows the scroll position.
+        scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override public void onScrollChange(View v, int x, int y,
+                                                 int oldX, int oldY) {
+                if (heroView == null) return;
+                float f = Math.min(1f, y / (float) Ui.dpi(MainActivity.this, 320));
+                float scale = 1f - 0.035f * f;
+                heroView.setScaleX(scale);
+                heroView.setScaleY(scale);
+                heroView.setTranslationY(-y * 0.06f);
+                if (heroGold != null) heroGold.setPhase(y / 420f);
+            }
+        });
+        // Staggered spring entrance only the first time a tab is
+        // shown; rebuilds (data change, minute tick, returning to a
+        // tab) must not replay it — that read as a screen refresh.
+        if (!enteredTabs[tab]) {
+            enteredTabs[tab] = true;
+            for (int i = 0; i < page.getChildCount(); i++) {
+                Spring.enter(page.getChildAt(i), i * 45L);
+            }
+        }
+        // Random, low-frequency Nylon cameos (v0.9).
+        if (tab == TAB_EVENTS) scheduleEventPeek();
+        else if (tab == TAB_TODOS) scheduleTodoReminder();
+    }
+
+    // ---------- Nylon cameo overlays (v0.9) ----------
+
+    /** Events page: after a random delay Nylon peeks in from the
+     *  top with a bubble about today's schedule (group meeting /
+     *  lecture called out by name and time), or a mailbox reminder
+     *  when today is clear. At most once per 40 seconds (v0.10: a bit more often). */
+    private void scheduleEventPeek() {
+        long now = System.currentTimeMillis();
+        if (now - lastEventPeekMs < 40_000) return;
+        long delay = 900 + (long) (Math.random() * 2000);
+        overlayHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (currentTab != TAB_EVENTS) return;
+                lastEventPeekMs = System.currentTimeMillis();
+                Calendar cal = Calendar.getInstance();
+                String todayStr = Db.fmtDate(cal);
+                List<Db.Event> today = new ArrayList<>();
+                for (Db.Event e : db.events()) {
+                    if (todayStr.equals(e.date)) today.add(e);
+                }
+                Db.Event key = null;
+                for (Db.Event e : today) {
+                    String t = e.title;
+                    if (t.contains("组会") || t.contains("讲座")
+                            || t.contains("会议") || t.contains("报告")
+                            || t.contains("考试") || t.contains("答辩")) {
+                        key = e;
+                        break;
+                    }
+                }
+                int pose;
+                String msg;
+                if (key != null) {
+                    pose = R.drawable.nylon_pet_peek;
+                    msg = "今天" + (key.startMin >= 0
+                            ? " " + Db.fmtMin(key.startMin) : "")
+                            + " 有「" + key.title + "」，别迟到！";
+                } else if (!today.isEmpty()) {
+                    pose = R.drawable.nylon_pet_peek;
+                    Db.Event first = today.get(0);
+                    msg = "今天有 " + today.size() + " 个日程"
+                            + (first.startMin >= 0
+                                    ? "，最近的是 " + Db.fmtMin(first.startMin)
+                                            + "「" + first.title + "」"
+                                    : "，记得看一眼哦");
+                } else {
+                    pose = R.drawable.nylon_pet_mail;
+                    msg = "今天没有日程，记得查看邮箱哦～";
+                }
+                showNylonOverlay(pose, msg, true);
+            }
+        }, delay);
+    }
+
+    /** Todos page: Nylon pops up beside the list with an alarm
+     *  pose when an important / near-deadline todo needs attention.
+     *  At most once per 40 seconds; nothing urgent -> occasional wave. */
+    private void scheduleTodoReminder() {
+        long now = System.currentTimeMillis();
+        if (now - lastTodoRemindMs < 40_000) return;
+        long delay = 800 + (long) (Math.random() * 1800);
+        overlayHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (currentTab != TAB_TODOS) return;
+                Calendar cal = Calendar.getInstance();
+                long nowMs = cal.getTimeInMillis();
+                Db.Todo urgent = null;
+                long urgentDueMs = Long.MAX_VALUE;
+                for (Db.Todo t : db.todos()) {
+                    if (t.done) continue;
+                    long dueMs = todoDueMs(t);
+                    boolean near = dueMs != Long.MAX_VALUE
+                            && dueMs - nowMs < 36L * 3600 * 1000;
+                    if (t.priority > 0 || near) {
+                        if (dueMs < urgentDueMs) {
+                            urgentDueMs = dueMs;
+                            urgent = t;
+                        }
+                    }
+                }
+                lastTodoRemindMs = System.currentTimeMillis();
+                if (urgent != null) {
+                    String when;
+                    if (urgentDueMs == Long.MAX_VALUE) {
+                        when = "抓紧完成，不要错过 DDL！";
+                    } else {
+                        long diff = urgentDueMs - nowMs;
+                        if (diff < 0) when = "已经逾期啦，快补上！";
+                        else if (diff < 3600_000L) {
+                            when = "还剩 " + Math.max(1, diff / 60000)
+                                    + " 分钟，冲！";
+                        } else if (diff < 24L * 3600 * 1000) {
+                            when = "还剩约 " + (diff / 3600000)
+                                    + " 小时，别错过 DDL！";
+                        } else {
+                            when = "DDL 在 " + urgent.dueDate
+                                    + "，抓紧完成！";
+                        }
+                    }
+                    showNylonOverlay(R.drawable.nylon_pet_alarm,
+                            "「" + urgent.title + "」" + when, false);
+                } else if (Math.random() < 0.5) {
+                    showNylonOverlay(R.drawable.nylon_pet_wave,
+                            "待办都稳稳的，尼龙给你点赞！", false);
+                }
+            }
+        }, delay);
+    }
+
+    private static long todoDueMs(Db.Todo t) {
+        if (t.dueDate == null || t.dueDate.length() != 10) {
+            return Long.MAX_VALUE;
+        }
+        try {
+            Calendar c = Calendar.getInstance();
+            int min = t.dueMin >= 0 ? t.dueMin : 23 * 60 + 59;
+            c.set(Integer.parseInt(t.dueDate.substring(0, 4)),
+                    Integer.parseInt(t.dueDate.substring(5, 7)) - 1,
+                    Integer.parseInt(t.dueDate.substring(8, 10)),
+                    min / 60, min % 60, 0);
+            c.set(Calendar.MILLISECOND, 0);
+            return c.getTimeInMillis();
+        } catch (Exception e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    /** Peek (from top) or pop-up (right side) Nylon + bubble.
+     *  Auto-hides after ~6s; tapping it dismisses immediately. */
+    private void showNylonOverlay(int poseRes, String message,
+                                  boolean fromTop) {
+        hideNylonOverlay(false);
+        LinearLayout box = Ui.column(this);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        ImageView img = new ImageView(this);
+        img.setImageResource(poseRes);
+        img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        TextView bubble = Ui.text(this, message, 14, Theme.PURPLE_DEEP, true);
+        bubble.setBackground(Glass.drawable(this, 18,
+                Color.argb(248, 255, 255, 255), true));
+        bubble.setPadding(Ui.dpi(this, 14), Ui.dpi(this, 9),
+                Ui.dpi(this, 14), Ui.dpi(this, 9));
+        bubble.setMaxWidth(Ui.dpi(this, 270));
+        if (fromTop) {
+            // Head peeks from the top edge, bubble below it.
+            box.addView(img, Ui.lp(Ui.dpi(this, 104), Ui.dpi(this, 84)));
+            Ui.margins(bubble, this, 0, 2, 0, 0);
+            box.addView(bubble, Ui.lp(-2, -2));
+        } else {
+            Ui.margins(bubble, this, 0, 0, 0, 2);
+            box.addView(bubble, Ui.lp(-2, -2));
+            box.addView(img, Ui.lp(Ui.dpi(this, 96), Ui.dpi(this, 96)));
+        }
+        box.setElevation(0f);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2);
+        if (fromTop) {
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = Ui.dpi(this, 34);
+        } else {
+            lp.gravity = Gravity.CENTER_VERTICAL | Gravity.RIGHT;
+            lp.rightMargin = Ui.dpi(this, 10);
+        }
+        box.setLayoutParams(lp);
+        box.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                hideNylonOverlay(true);
+            }
+        });
+        nylonOverlay = box;
+        rootView.addView(box);
+        // Alive, not a sliding sticker (v0.10): the cameo Nylon
+        // breathes, sways and hops in place while visible; the
+        // loop stops the moment the overlay hides (15fps).
+        final ImageView aliveImg = img;
+        final boolean peekStyle = fromTop;
+        final long bornMs = System.currentTimeMillis();
+        final Runnable[] alive = new Runnable[1];
+        alive[0] = new Runnable() {
+            @Override public void run() {
+                if (nylonOverlay == null
+                        || aliveImg.getParent() == null) return;
+                float t = (System.currentTimeMillis() - bornMs) / 1000f;
+                float breathe = 1f + 0.035f
+                        * (float) Math.sin(t * 3.4f);
+                aliveImg.setScaleX(breathe);
+                aliveImg.setScaleY(2f - breathe > 1.035f ? 1f
+                        : 1f + 0.02f * (float) Math.sin(t * 3.4f + 1.2f));
+                aliveImg.setRotation(peekStyle
+                        ? 5f * (float) Math.sin(t * 2.6f)
+                        : 4f * (float) Math.sin(t * 5.5f));
+                aliveImg.setTranslationY(peekStyle
+                        ? Ui.dp(MainActivity.this, 2.5f)
+                                * (float) Math.sin(t * 2.6f)
+                        : -Math.abs((float) Math.sin(t * 5.5f))
+                                * Ui.dp(MainActivity.this, 5f));
+                overlayHandler.postDelayed(alive[0], 66);
+            }
+        };
+        overlayHandler.postDelayed(alive[0], 66);
+        final float fromY = fromTop ? -Ui.dpi(this, 150)
+                : Ui.dpi(this, 60);
+        box.setTranslationY(fromY);
+        box.setAlpha(0f);
+        Spring.animate(0f, 1f, Theme.SPRING_STIFFNESS_SOFT,
+                Theme.SPRING_DAMPING_SOFT, new Spring.Update() {
+                    @Override public void onUpdate(float v) {
+                        if (nylonOverlay == null) return;
+                        nylonOverlay.setAlpha(
+                                Math.max(0f, Math.min(1f, v)));
+                        nylonOverlay.setTranslationY(fromY * (1f - v));
+                    }
+                });
+        overlayHandler.postDelayed(new Runnable() {
+            @Override public void run() { hideNylonOverlay(true); }
+        }, 6000);
+    }
+
+    private void hideNylonOverlay(boolean animate) {
+        final View box = nylonOverlay;
+        nylonOverlay = null;
+        if (box == null) return;
+        if (!animate || box.getParent() == null) {
+            if (box.getParent() != null) {
+                ((ViewGroup) box.getParent()).removeView(box);
+            }
+            return;
+        }
+        final float startY = box.getTranslationY();
+        Spring.animate(0f, 1f, 0f, Theme.SPRING_STIFFNESS_SOFT,
+                Theme.SPRING_DAMPING_SOFT, new Spring.Update() {
+                    @Override public void onUpdate(float v) {
+                        box.setAlpha(Math.max(0f, 1f - v));
+                        box.setTranslationY(startY - Ui.dpi(
+                                MainActivity.this, 90) * v);
+                    }
+                }, new Spring.Done() {
+                    @Override public void onDone() {
+                        if (box.getParent() != null) {
+                            ((ViewGroup) box.getParent()).removeView(box);
+                        }
+                    }
+                });
+    }
+
+    private LinearLayout header(String title, String subtitle, String action,
+                                View.OnClickListener actionClick) {
+        LinearLayout h = Ui.row(this);
+        LinearLayout titles = Ui.column(this);
+        titles.addView(Ui.text(this, title, 32, Theme.INK, true));
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = Ui.text(this, subtitle, 14, Theme.INK_SECONDARY, false);
+            Ui.margins(sub, this, 0, 2, 0, 0);
+            titles.addView(sub);
+        }
+        h.addView(titles, Ui.lp(0, -2, 1));
+        if (action != null) {
+            TextView btn = Ui.ghostButton(this, action, Theme.ACCENT);
+            btn.setOnClickListener(actionClick);
+            h.addView(btn, Ui.lp(-2, -2));
+        }
+        return h;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = Ui.column(this);
+        c.setBackground(Ui.glass(this, Theme.RADIUS_CARD));
+        int p = Ui.dpi(this, Theme.CARD_PADDING);
+        c.setPadding(p, p, p, p);
+        c.setElevation(0f); // v0.5: flat cards, no floating shadow
+        Ui.margins(c, this, 0, Theme.GAP, 0, 0);
+        return c;
+    }
+
+    private TextView emptyHint(String s) {
+        TextView t = Ui.text(this, s, 15, Theme.INK_SECONDARY, false);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, Ui.dpi(this, 18), 0, Ui.dpi(this, 18));
+        return t;
+    }
+
+    // ---------- today ----------
+    private void buildToday(LinearLayout page) {
+        Calendar now = Calendar.getInstance();
+        int wd = Db.weekdayOf(now);
+        int nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
+        String dateStr = (now.get(Calendar.MONTH) + 1) + "月"
+                + now.get(Calendar.DAY_OF_MONTH) + "日 " + WD_NAMES[wd];
+        // v0.7: gold "Nylon Ease" brand line removed to save space.
+        todaySignature = todaySignature();
+        heroChip = null;
+        // Header: titles + settings, then a full-width runway
+        // underneath where Nylon walks back and forth (v0.8: the
+        // big empty space at the top is the pet's patrol ground).
+        LinearLayout headRow = Ui.row(this);
+        LinearLayout titles = Ui.column(this);
+        titles.addView(Ui.text(this, "今天", 32, Theme.INK, true));
+        TextView dateSub = Ui.text(this, dateStr, 14, Theme.INK_SECONDARY, false);
+        Ui.margins(dateSub, this, 0, 2, 0, 0);
+        titles.addView(dateSub);
+        headRow.addView(titles, Ui.lp(0, -2, 1));
+        TextView settingsBtn = Ui.ghostButton(this, "设置", Theme.ACCENT);
+        settingsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showPage(TAB_SETTINGS, true); }
+        });
+        headRow.addView(settingsBtn, Ui.lp(-2, -2));
+        page.addView(headRow);
+        NylonPetView pet = new NylonPetView(this);
+        page.addView(pet, Ui.lp(-1, Ui.dpi(this, 132)));
+        Ui.margins(pet, this, 0, 2, 0, 0);
+
+        List<Db.Course> today = db.coursesOnWeekday(wd);
+        Db.Course current = null, next = null;
+        for (Db.Course c : today) {
+            if (nowMin >= c.startMin && nowMin < c.endMin) current = c;
+            else if (c.startMin > nowMin && next == null) next = c;
+        }
+
+        LinearLayout hero = Ui.column(this);
+        heroGold = new Glass.GoldFlowDrawable(this, 999f);
+        android.graphics.drawable.LayerDrawable heroBg =
+                new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[]{
+                                Glass.drawable(this, 999f,
+                                        Theme.GLASS_STRONG, true),
+                                heroGold});
+        hero.setBackground(heroBg);
+        hero.setPadding(Ui.dpi(this, 34), Ui.dpi(this, 26),
+                Ui.dpi(this, 34), Ui.dpi(this, 26));
+        hero.setElevation(0f); // no floating grey shadow on the oval
+        Ui.margins(hero, this, 0, 18, 0, 0);
+        heroView = hero;
+        heroGold.startFlow(hero);
+        if (current != null) {
+            heroChip = Ui.chip(this, "正在上课 · 还剩 " + (current.endMin - nowMin) + " 分钟",
+                    Color.argb(105, 34, 197, 120), Color.rgb(18, 130, 75));
+            hero.addView(heroChip);
+            addHeroCourse(hero, current);
+            if (next != null) {
+                TextView n = Ui.text(this, "下一节 " + Db.fmtMin(next.startMin) + " · "
+                        + next.name + (next.room.isEmpty() ? "" : " · " + next.room),
+                        14, Theme.INK_SECONDARY, false);
+                Ui.margins(n, this, 0, 10, 0, 0);
+                hero.addView(n);
+            }
+        } else if (next != null) {
+            int diff = next.startMin - nowMin;
+            String when = diff >= 60 ? (diff / 60) + " 小时 " + (diff % 60) + " 分钟后"
+                    : diff + " 分钟后";
+            heroChip = Ui.chip(this, "下一节课 · " + when,
+                    Color.argb(46, 124, 92, 181), Theme.PURPLE);
+            hero.addView(heroChip);
+            addHeroCourse(hero, next);
+        } else {
+            hero.addView(Ui.text(this, today.isEmpty() ? "今天没有课" : "今天的课都上完啦",
+                    24, Theme.INK, true));
+            TextView sub = Ui.text(this, "去看看日程和待办，或者好好休息一下。",
+                    14, Theme.INK_SECONDARY, false);
+            Ui.margins(sub, this, 0, 6, 0, 0);
+            hero.addView(sub);
+        }
+        page.addView(hero);
+
+        // Import entry
+        LinearLayout importCard = card();
+        LinearLayout importRow = Ui.row(this);
+        LinearLayout importTexts = Ui.column(this);
+        importTexts.addView(Ui.text(this, "拍照导入课表", 17, Theme.INK, true));
+        importTexts.addView(Ui.text(this, "选一张课表图片，自动识别课程并导入",
+                13, Theme.INK_SECONDARY, false));
+        importRow.addView(importTexts, Ui.lp(0, -2, 1));
+        importRow.addView(Ui.chip(this, "图片识别",
+                Color.argb(46, 124, 92, 181), Theme.PURPLE), Ui.lp(-2, -2));
+        importCard.addView(importRow);
+        Spring.pressable(importCard);
+        importCard.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickImage(); }
+        });
+        page.addView(importCard);
+
+        // Today's courses
+        TextView sec = Ui.label(this, "今日课程 · " + today.size() + " 节");
+        Ui.margins(sec, this, 4, 22, 0, 0);
+        page.addView(sec);
+        if (today.isEmpty()) {
+            LinearLayout c = card();
+            c.addView(emptyHint("今天没有课程安排"));
+            page.addView(c);
+        } else {
+            for (Db.Course c : today) page.addView(courseRow(c, nowMin));
+        }
+
+        // Events + todos summary
+        String todayStr = Db.fmtDate(now);
+        List<Db.Event> todayEvents = new ArrayList<>();
+        for (Db.Event e : db.events()) if (e.date.equals(todayStr)) todayEvents.add(e);
+        List<Db.Todo> open = new ArrayList<>();
+        for (Db.Todo t : db.todos()) if (!t.done) open.add(t);
+
+        TextView sec2 = Ui.label(this, "日程与待办");
+        Ui.margins(sec2, this, 4, 22, 0, 0);
+        page.addView(sec2);
+        LinearLayout sum = card();
+        if (todayEvents.isEmpty() && open.isEmpty()) {
+            sum.addView(emptyHint("今天没有日程，待办也都完成了"));
+        } else {
+            for (Db.Event e : todayEvents) {
+                int endEff = e.endMin > e.startMin ? e.endMin
+                        : e.startMin + 60;
+                boolean past = e.startMin >= 0 && endEff <= nowMin;
+                sum.addView(summaryLine("日程",
+                        (e.startMin >= 0 ? Db.fmtMin(e.startMin)
+                                + (e.endMin > e.startMin
+                                        ? "-" + Db.fmtMin(e.endMin) : "")
+                                + " " : "") + e.title,
+                        Theme.PURPLE, past));
+            }
+            int shown = 0;
+            for (Db.Todo t : open) {
+                if (shown++ >= 3) break;
+                sum.addView(summaryLine("待办", t.title, Theme.PURPLE));
+            }
+            if (open.size() > 3) {
+                TextView more = Ui.text(this, "还有 " + (open.size() - 3) + " 项待办…",
+                        13, Theme.INK_TERTIARY, false);
+                Ui.margins(more, this, 0, 8, 0, 0);
+                sum.addView(more);
+            }
+        }
+        page.addView(sum);
+    }
+
+    private void addHeroCourse(LinearLayout hero, Db.Course c) {
+        TextView name = Ui.text(this, c.name, 28, Theme.INK, true);
+        Ui.margins(name, this, 0, 12, 0, 0);
+        hero.addView(name);
+        String meta = Db.fmtMin(c.startMin) + " - " + Db.fmtMin(c.endMin);
+        if (!c.room.isEmpty()) meta += " · " + c.room;
+        if (!c.teacher.isEmpty()) meta += " · " + c.teacher;
+        TextView m = Ui.text(this, meta, 15, Theme.INK_SECONDARY, false);
+        Ui.margins(m, this, 0, 4, 0, 0);
+        hero.addView(m);
+    }
+
+    private View summaryLine(String tag, String text, int color) {
+        return summaryLine(tag, text, color, false);
+    }
+
+    private View summaryLine(String tag, String text, int color,
+                             boolean past) {
+        // v0.7: no coloured tag chip (the yellow "待办" block is gone);
+        // a small dot + plain text keeps it clean. v0.9: finished /
+        // past items fade + strike through so what's left stands out.
+        LinearLayout row = Ui.row(this);
+        TextView dot = Ui.text(this, "●", 9,
+                past ? Theme.INK_TERTIARY : color, false);
+        row.addView(dot, Ui.lp(-2, -2));
+        TextView t = Ui.text(this, tag + " · " + text, 15,
+                past ? Theme.INK_TERTIARY : Theme.INK, false);
+        if (past) {
+            t.setPaintFlags(t.getPaintFlags()
+                    | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        }
+        Ui.margins(t, this, 8, 0, 0, 0);
+        row.addView(t, Ui.lp(0, -2, 1));
+        Ui.margins(row, this, 0, 5, 0, 5);
+        return row;
+    }
+
+    private View courseRow(final Db.Course c, int nowMin) {
+        LinearLayout card = card();
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        // v0.5: no coloured left bar on course rows (user feedback).
+        LinearLayout texts = Ui.column(this);
+        boolean past = nowMin >= c.endMin && nowMin > 0;
+        TextView nameView = Ui.text(this, c.name, 17,
+                past ? Theme.INK_TERTIARY : Theme.INK, true);
+        if (past) {
+            nameView.setPaintFlags(nameView.getPaintFlags()
+                    | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        }
+        texts.addView(nameView);
+        String meta = Db.fmtMin(c.startMin) + " - " + Db.fmtMin(c.endMin);
+        if (!c.room.isEmpty()) meta += " · " + c.room;
+        if (!c.teacher.isEmpty()) meta += " · " + c.teacher;
+        texts.addView(Ui.text(this, meta, 13,
+                past ? Theme.INK_TERTIARY : Theme.INK_SECONDARY, false));
+        card.addView(texts, Ui.lp(0, -2, 1));
+        if (nowMin >= c.startMin && nowMin < c.endMin) {
+            card.addView(Ui.chip(this, "上课中",
+                    Color.argb(105, 34, 197, 120), Color.rgb(18, 130, 75)), Ui.lp(-2, -2));
+        }
+        Spring.pressable(card);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { editCourse(c, null); }
+        });
+        return card;
+    }
+
+    // ---------- timetable ----------
+    private void buildTimetable(LinearLayout page) {
+        Calendar now = Calendar.getInstance();
+        int todayWd = Db.weekdayOf(now);
+        // v0.9: semester-start setting removed (user request);
+        // any previously stored date is left untouched in prefs.
+        String title = "课程表  " + WD_NAMES[todayWd];
+        String subtitle = String.format("%04d/%02d/%02d",
+                now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1,
+                now.get(Calendar.DAY_OF_MONTH));
+        page.addView(header(title, subtitle, "＋ 添加",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { editCourse(null, null); }
+                }));
+        TextView importBtn = Ui.ghostButton(this, "图片识别导入课表", Theme.PURPLE);
+        Ui.margins(importBtn, this, 0, 14, 0, 0);
+        importBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickImage(); }
+        });
+        page.addView(importBtn);
+
+        List<Db.Course> all = db.courses();
+
+        // Adaptive geometry: fit all 7 columns in landscape, scroll
+        // horizontally in portrait; taller two-hour rows either way.
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean landscape = dm.widthPixels > dm.heightPixels;
+        int availW = dm.widthPixels - Ui.dpi(this, Theme.PAGE_PADDING * 2);
+        int gutterW = Ui.dpi(this, 50);
+        int colW = landscape
+                ? Math.max(Ui.dpi(this, 92), (availW - gutterW) / 7)
+                : Math.max(Ui.dpi(this, 84), (availW - gutterW) / 5);
+        float pxPerMin = Ui.dp(this, landscape ? 0.95f : 1.12f);
+
+        // Fixed axis 06:00-24:00 every day (v0.10); courses outside
+        // are clamped to the edge when drawn.
+        int dayStart = 6 * 60, dayEnd = 24 * 60;
+        int gridH = Math.round((dayEnd - dayStart) * pxPerMin);
+
+        // Monday of the current week, for the date row.
+        Calendar monday = Calendar.getInstance();
+        monday.add(Calendar.DAY_OF_YEAR, -(todayWd - 1));
+
+        HorizontalScrollView hscroll = new HorizontalScrollView(this);
+        hscroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout gridWrap = Ui.column(this);
+
+        // Date header, generously spaced below the page title.
+        LinearLayout headRow = Ui.row(this);
+        TextView monthLab = Ui.text(this,
+                (monday.get(Calendar.MONTH) + 1) + "月", 13,
+                Theme.INK_SECONDARY, true);
+        monthLab.setGravity(Gravity.CENTER);
+        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 54)));
+        String[] wdShort = {"", "一", "二", "三", "四", "五", "六", "日"};
+        for (int wd = 1; wd <= 7; wd++) {
+            Calendar d = (Calendar) monday.clone();
+            d.add(Calendar.DAY_OF_YEAR, wd - 1);
+            LinearLayout cell = Ui.column(this);
+            cell.setGravity(Gravity.CENTER);
+            TextView w = Ui.text(this, wdShort[wd], 14,
+                    wd == todayWd ? Theme.PURPLE_DEEP : Theme.INK_TERTIARY,
+                    wd == todayWd);
+            w.setGravity(Gravity.CENTER);
+            cell.addView(w, Ui.lp(-1, -2));
+            TextView dn = Ui.text(this,
+                    String.valueOf(d.get(Calendar.DAY_OF_MONTH)), 16,
+                    wd == todayWd ? Color.WHITE : Theme.INK_TERTIARY,
+                    wd == todayWd);
+            dn.setGravity(Gravity.CENTER);
+            if (wd == todayWd) {
+                dn.setBackground(Glass.drawable(this, 10f, Theme.PURPLE_DEEP, true));
+                dn.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 2),
+                        Ui.dpi(this, 8), Ui.dpi(this, 2));
+            }
+            LinearLayout dnWrap = Ui.row(this);
+            dnWrap.setGravity(Gravity.CENTER);
+            dnWrap.addView(dn, Ui.lp(-2, -2));
+            cell.addView(dnWrap, Ui.lp(-1, -2));
+            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 54)));
+        }
+        gridWrap.addView(headRow);
+
+        FrameLayout grid = new FrameLayout(this);
+        grid.setBackground(Glass.drawable(this, Theme.RADIUS_CARD,
+                Theme.GLASS_STRONG, false));
+        // Two-hour lines + left time labels kept inside the gutter.
+        for (int hour = dayStart / 60; hour * 60 <= dayEnd; hour += 2) {
+            int y = Math.round((hour * 60 - dayStart) * pxPerMin);
+            TextView lab = Ui.text(this, String.format("%02d:00", hour), 11,
+                    Theme.INK_SECONDARY, false);
+            lab.setGravity(Gravity.RIGHT);
+            FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
+                    gutterW - Ui.dpi(this, 10), -2);
+            llp.topMargin = Math.max(0, y - Ui.dpi(this, 7));
+            llp.leftMargin = Ui.dpi(this, 2);
+            grid.addView(lab, llp);
+            View line = new View(this);
+            line.setBackgroundColor(Color.argb(90, 196, 182, 224));
+            FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
+                    colW * 7, Math.max(1, Ui.dpi(this, 1)));
+            lineLp.topMargin = y;
+            lineLp.leftMargin = gutterW;
+            grid.addView(line, lineLp);
+        }
+        for (int wd = 0; wd <= 7; wd++) {
+            View vline = new View(this);
+            vline.setBackgroundColor(Color.argb(64, 196, 182, 224));
+            FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
+                    Math.max(1, Ui.dpi(this, 1)), gridH);
+            vlp.leftMargin = gutterW + wd * colW;
+            grid.addView(vline, vlp);
+        }
+        // Overlapping courses get side-by-side lanes.
+        java.util.Map<Db.Course, int[]> lanes = new java.util.HashMap<>();
+        for (int wd = 1; wd <= 7; wd++) {
+            List<Db.Course> day = new ArrayList<>();
+            for (Db.Course c : all) if (c.weekday == wd) day.add(c);
+            java.util.Collections.sort(day,
+                    new java.util.Comparator<Db.Course>() {
+                        @Override public int compare(Db.Course x, Db.Course y) {
+                            return Integer.compare(x.startMin, y.startMin);
+                        }
+                    });
+            int i = 0;
+            while (i < day.size()) {
+                int j = i, clusterEnd = day.get(i).endMin;
+                while (j + 1 < day.size()
+                        && day.get(j + 1).startMin < clusterEnd) {
+                    j++;
+                    clusterEnd = Math.max(clusterEnd, day.get(j).endMin);
+                }
+                List<Integer> laneEnds = new ArrayList<>();
+                for (int k = i; k <= j; k++) {
+                    Db.Course c = day.get(k);
+                    int lane = 0;
+                    while (lane < laneEnds.size()
+                            && laneEnds.get(lane) > c.startMin) lane++;
+                    if (lane == laneEnds.size()) laneEnds.add(c.endMin);
+                    else laneEnds.set(lane, c.endMin);
+                    lanes.put(c, new int[]{lane, 1});
+                }
+                for (int k = i; k <= j; k++) {
+                    lanes.get(day.get(k))[1] = laneEnds.size();
+                }
+                i = j + 1;
+            }
+        }
+        for (final Db.Course c : all) {
+            int[] colors = Theme.COURSE_COLORS[
+                    Math.abs(c.colorIndex) % Theme.COURSE_COLORS.length];
+            LinearLayout block = Ui.column(this);
+            block.setBackground(Ui.glassTint(this, 14, colors[0],
+                    Color.argb(190, Color.red(colors[1]),
+                            Color.green(colors[1]), Color.blue(colors[1]))));
+            block.setPadding(Ui.dpi(this, 7), Ui.dpi(this, 6),
+                    Ui.dpi(this, 7), Ui.dpi(this, 6));
+            TextView nm = Ui.text(this, c.name, 13, colors[1], true);
+            nm.setMaxLines(3);
+            block.addView(nm);
+            String meta = Db.fmtMin(c.startMin) + "-" + Db.fmtMin(c.endMin);
+            if (!c.room.isEmpty()) meta += "\n" + c.room;
+            TextView mt = Ui.text(this, meta, 11, colors[1], false);
+            mt.setMaxLines(3);
+            block.addView(mt);
+            int cStart = Math.max(dayStart, Math.min(dayEnd - 30, c.startMin));
+            int cEnd = Math.max(cStart + 30, Math.min(dayEnd, c.endMin));
+            int top = Math.round((cStart - dayStart) * pxPerMin);
+            int height = Math.max(Ui.dpi(this, 52),
+                    Math.round((cEnd - cStart) * pxPerMin) - Ui.dpi(this, 4));
+            int[] laneInfo = lanes.get(c);
+            int lane = laneInfo == null ? 0 : laneInfo[0];
+            int laneCount = laneInfo == null ? 1 : laneInfo[1];
+            int laneW = colW / laneCount;
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    laneW - Ui.dpi(this, 6), height);
+            blp.leftMargin = gutterW + (c.weekday - 1) * colW
+                    + lane * laneW + Ui.dpi(this, 3);
+            blp.topMargin = top + Ui.dpi(this, 2);
+            grid.addView(block, blp);
+            Glass.applyPressFeedback(block);
+            block.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { editCourse(c, null); }
+            });
+            block.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    confirmDelete("删除课程", "确定删除「" + c.name + "」吗？",
+                            new Runnable() {
+                                @Override public void run() {
+                                    db.deleteCourse(c.id);
+                                    changed();
+                                }
+                            });
+                    return true;
+                }
+            });
+        }
+        // Extra bottom room so the last time label (e.g. 00:00)
+        // is fully visible instead of clipped (v0.9).
+        gridWrap.addView(grid, Ui.lp(gutterW + colW * 7,
+                gridH + Ui.dpi(this, 30)));
+        hscroll.addView(gridWrap);
+        // Clear breathing room between the date row and the grid.
+        Ui.margins(hscroll, this, 0, 26, 0, 0);
+        page.addView(hscroll);
+
+        if (all.isEmpty()) {
+            LinearLayout c = card();
+            c.addView(emptyHint("还没有课程\n点「添加」手动录入，或用图片识别导入"));
+            page.addView(c);
+        }
+        TextView tip = Ui.text(this,
+                landscape ? "点课程可编辑，长按删除"
+                        : "左右滑动查看整周 · 上下滑动查看全天 · 点课程编辑",
+                12, Theme.INK_TERTIARY, false);
+        tip.setGravity(Gravity.CENTER);
+        Ui.margins(tip, this, 0, 12, 0, 0);
+        page.addView(tip);
+    }
+
+    // ---------- events (this-week timetable grid, v0.8) ----------
+    // Only the current week (Mon-Sun), laid out like the course
+    // timetable: time axis on the left, weekday+date on top (today
+    // highlighted), each event a colour block at its start/end.
+    // Tap a block to edit, tap blank space to add at that day/time.
+    private void buildEvents(LinearLayout page) {
+        Calendar now = Calendar.getInstance();
+        int todayWd = Db.weekdayOf(now);
+        Calendar monday = Calendar.getInstance();
+        monday.add(Calendar.DAY_OF_YEAR, -(todayWd - 1));
+        Calendar sunday = (Calendar) monday.clone();
+        sunday.add(Calendar.DAY_OF_YEAR, 6);
+        String todayStr = Db.fmtDate(now);
+        String range = (monday.get(Calendar.MONTH) + 1) + "月"
+                + monday.get(Calendar.DAY_OF_MONTH) + "日 - "
+                + (sunday.get(Calendar.MONTH) + 1) + "月"
+                + sunday.get(Calendar.DAY_OF_MONTH) + "日";
+        page.addView(header("日程", "本周 " + range, "＋ 添加",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        editEvent(null, todayStr);
+                    }
+                }));
+
+        // This week's events, split per weekday.
+        String[] dateStrs = new String[8];
+        Calendar[] dates = new Calendar[8];
+        for (int wd = 1; wd <= 7; wd++) {
+            Calendar d = (Calendar) monday.clone();
+            d.add(Calendar.DAY_OF_YEAR, wd - 1);
+            dates[wd] = d;
+            dateStrs[wd] = Db.fmtDate(d);
+        }
+        java.util.Map<String, Integer> wdOfDate = new java.util.HashMap<>();
+        for (int wd = 1; wd <= 7; wd++) wdOfDate.put(dateStrs[wd], wd);
+        List<List<Db.Event>> timed = new ArrayList<>();
+        List<List<Db.Event>> allDay = new ArrayList<>();
+        for (int wd = 0; wd <= 7; wd++) {
+            timed.add(new ArrayList<Db.Event>());
+            allDay.add(new ArrayList<Db.Event>());
+        }
+        int weekCount = 0;
+        for (Db.Event e : db.events()) {
+            Integer wd = wdOfDate.get(e.date);
+            if (wd == null) continue;
+            weekCount++;
+            if (e.startMin < 0) allDay.get(wd).add(e);
+            else timed.get(wd).add(e);
+        }
+
+        // Geometry mirrors the timetable: 7 columns fit in
+        // landscape, horizontal scroll in portrait.
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean landscape = dm.widthPixels > dm.heightPixels;
+        int availW = dm.widthPixels - Ui.dpi(this, Theme.PAGE_PADDING * 2);
+        int gutterW = Ui.dpi(this, 50);
+        int colW = landscape
+                ? Math.max(Ui.dpi(this, 92), (availW - gutterW) / 7)
+                : Math.max(Ui.dpi(this, 84), (availW - gutterW) / 5);
+        float pxPerMin = Ui.dp(this, landscape ? 0.95f : 1.12f);
+
+        // Fixed axis 06:00-24:00 every day (v0.10).
+        int dayStart = 6 * 60, dayEnd = 24 * 60;
+        int gridH = Math.round((dayEnd - dayStart) * pxPerMin);
+
+        // Locate-today row (portrait scrolls sideways to today).
+        final HorizontalScrollView hscroll = new HorizontalScrollView(this);
+        hscroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout locateRow = Ui.row(this);
+        Ui.margins(locateRow, this, 0, 14, 0, 0);
+        TextView hint = Ui.text(this, "本周一至周日 · 长按空白处添加日程",
+                13, Theme.INK_SECONDARY, false);
+        locateRow.addView(hint, Ui.lp(0, -2, 1));
+        TextView locate = Ui.ghostButton(this, "定位到今天", Theme.PURPLE);
+        final int todayColX = gutterW + (todayWd - 1) * colW;
+        locate.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                hscroll.smoothScrollTo(Math.max(0,
+                        todayColX - Ui.dpi(MainActivity.this, 60)), 0);
+            }
+        });
+        locateRow.addView(locate, Ui.lp(-2, -2));
+        page.addView(locateRow);
+
+        LinearLayout gridWrap = Ui.column(this);
+
+        // Weekday + date header, today highlighted.
+        LinearLayout headRow = Ui.row(this);
+        TextView monthLab = Ui.text(this,
+                (monday.get(Calendar.MONTH) + 1) + "月", 13,
+                Theme.INK_SECONDARY, true);
+        monthLab.setGravity(Gravity.CENTER);
+        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 54)));
+        String[] wdShort = {"", "一", "二", "三", "四", "五", "六", "日"};
+        for (int wd = 1; wd <= 7; wd++) {
+            LinearLayout cell = Ui.column(this);
+            cell.setGravity(Gravity.CENTER);
+            if (wd == todayWd) {
+                cell.setBackground(Glass.drawable(this, 14,
+                        Color.rgb(214, 198, 242), true));
+            }
+            TextView w = Ui.text(this, wdShort[wd], 14,
+                    wd == todayWd ? Theme.PURPLE_DEEP : Theme.INK_TERTIARY,
+                    wd == todayWd);
+            w.setGravity(Gravity.CENTER);
+            cell.addView(w, Ui.lp(-1, -2));
+            TextView dn = Ui.text(this,
+                    String.valueOf(dates[wd].get(Calendar.DAY_OF_MONTH)), 16,
+                    wd == todayWd ? Color.WHITE : Theme.INK_TERTIARY,
+                    wd == todayWd);
+            dn.setGravity(Gravity.CENTER);
+            if (wd == todayWd) {
+                dn.setBackground(Glass.drawable(this, 10f, Theme.PURPLE_DEEP, true));
+                dn.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 2),
+                        Ui.dpi(this, 8), Ui.dpi(this, 2));
+            }
+            LinearLayout dnWrap = Ui.row(this);
+            dnWrap.setGravity(Gravity.CENTER);
+            dnWrap.addView(dn, Ui.lp(-2, -2));
+            cell.addView(dnWrap, Ui.lp(-1, -2));
+            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 54)));
+        }
+        gridWrap.addView(headRow);
+
+        // All-day strip (only when this week has all-day events).
+        boolean anyAllDay = false;
+        for (int wd = 1; wd <= 7; wd++) {
+            if (!allDay.get(wd).isEmpty()) anyAllDay = true;
+        }
+        if (anyAllDay) {
+            LinearLayout strip = Ui.row(this);
+            strip.setGravity(Gravity.TOP);
+            TextView lab = Ui.text(this, "全天", 11,
+                    Theme.INK_SECONDARY, true);
+            lab.setGravity(Gravity.CENTER);
+            strip.addView(lab, Ui.lp(gutterW, -2));
+            for (int wd = 1; wd <= 7; wd++) {
+                LinearLayout col = Ui.column(this);
+                col.setPadding(Ui.dpi(this, 3), Ui.dpi(this, 2),
+                        Ui.dpi(this, 3), Ui.dpi(this, 2));
+                List<Db.Event> day = allDay.get(wd);
+                for (int i = 0; i < Math.min(2, day.size()); i++) {
+                    final Db.Event e = day.get(i);
+                    int[] colors = Theme.COURSE_COLORS[
+                            Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
+                    TextView chip = Ui.text(this, e.title, 11, colors[1], true);
+                    chip.setMaxLines(1);
+                    chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    chip.setBackground(Ui.glassTint(this, 8, colors[0],
+                            Color.argb(160, Color.red(colors[1]),
+                                    Color.green(colors[1]),
+                                    Color.blue(colors[1]))));
+                    chip.setPadding(Ui.dpi(this, 6), Ui.dpi(this, 3),
+                            Ui.dpi(this, 6), Ui.dpi(this, 3));
+                    if (i > 0) Ui.margins(chip, this, 0, 3, 0, 0);
+                    chip.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { editEvent(e); }
+                    });
+                    col.addView(chip, Ui.lp(-1, -2));
+                }
+                if (day.size() > 2) {
+                    TextView more = Ui.text(this,
+                            "+" + (day.size() - 2) + " 项", 10,
+                            Theme.INK_TERTIARY, false);
+                    more.setGravity(Gravity.CENTER);
+                    col.addView(more, Ui.lp(-1, -2));
+                }
+                strip.addView(col, Ui.lp(colW, -2));
+            }
+            gridWrap.addView(strip);
+        }
+
+        FrameLayout grid = new FrameLayout(this);
+        grid.setBackground(Glass.drawable(this, Theme.RADIUS_CARD,
+                Theme.GLASS_STRONG, false));
+        // Hour lines + left time labels inside the gutter.
+        for (int hour = dayStart / 60; hour * 60 <= dayEnd; hour++) {
+            int y = Math.round((hour * 60 - dayStart) * pxPerMin);
+            if (hour % 2 == 0 || hour * 60 == dayEnd) {
+                TextView lab = Ui.text(this,
+                        String.format("%02d:00", hour), 11,
+                        Theme.INK_SECONDARY, false);
+                lab.setGravity(Gravity.RIGHT);
+                FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
+                        gutterW - Ui.dpi(this, 10), -2);
+                llp.topMargin = Math.max(0, y - Ui.dpi(this, 7));
+                llp.leftMargin = Ui.dpi(this, 2);
+                grid.addView(lab, llp);
+            }
+            View line = new View(this);
+            line.setBackgroundColor(Color.argb(
+                    hour % 2 == 0 ? 90 : 48, 196, 182, 224));
+            FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
+                    colW * 7, Math.max(1, Ui.dpi(this, 1)));
+            lineLp.topMargin = y;
+            lineLp.leftMargin = gutterW;
+            grid.addView(line, lineLp);
+        }
+        for (int wd = 0; wd <= 7; wd++) {
+            View vline = new View(this);
+            vline.setBackgroundColor(Color.argb(64, 196, 182, 224));
+            if (wd == todayWd - 1 || wd == todayWd) {
+                vline.setBackgroundColor(Color.argb(140, 167, 139, 219));
+            }
+            FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
+                    Math.max(1, Ui.dpi(this, 1)), gridH);
+            vlp.leftMargin = gutterW + wd * colW;
+            grid.addView(vline, vlp);
+        }
+        // Today column tint + now line.
+        View todayTint = new View(this);
+        todayTint.setBackgroundColor(Color.argb(36, 124, 92, 181));
+        FrameLayout.LayoutParams tintLp = new FrameLayout.LayoutParams(
+                colW, gridH);
+        tintLp.leftMargin = gutterW + (todayWd - 1) * colW;
+        grid.addView(todayTint, tintLp);
+        int nowMin = now.get(Calendar.HOUR_OF_DAY) * 60
+                + now.get(Calendar.MINUTE);
+        if (nowMin >= dayStart && nowMin <= dayEnd) {
+            View nowLine = new View(this);
+            nowLine.setBackgroundColor(Theme.ACCENT_PINK);
+            FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                    colW, Math.max(2, Ui.dpi(this, 2)));
+            nlp.leftMargin = gutterW + (todayWd - 1) * colW;
+            nlp.topMargin = Math.round((nowMin - dayStart) * pxPerMin);
+            grid.addView(nowLine, nlp);
+        }
+
+        // Event blocks with overlap lanes, per weekday.
+        for (int wd = 1; wd <= 7; wd++) {
+            List<Db.Event> day = timed.get(wd);
+            java.util.Collections.sort(day,
+                    new java.util.Comparator<Db.Event>() {
+                        @Override public int compare(Db.Event x, Db.Event y) {
+                            return Integer.compare(x.startMin, y.startMin);
+                        }
+                    });
+            java.util.Map<Db.Event, int[]> lanes = new java.util.HashMap<>();
+            int i = 0;
+            while (i < day.size()) {
+                int j = i;
+                int clusterEnd = eventEnd(day.get(i));
+                while (j + 1 < day.size()
+                        && day.get(j + 1).startMin < clusterEnd) {
+                    j++;
+                    clusterEnd = Math.max(clusterEnd, eventEnd(day.get(j)));
+                }
+                List<Integer> laneEnds = new ArrayList<>();
+                for (int k = i; k <= j; k++) {
+                    Db.Event e = day.get(k);
+                    int lane = 0;
+                    while (lane < laneEnds.size()
+                            && laneEnds.get(lane) > e.startMin) lane++;
+                    if (lane == laneEnds.size()) laneEnds.add(eventEnd(e));
+                    else laneEnds.set(lane, eventEnd(e));
+                    lanes.put(e, new int[]{lane, 1});
+                }
+                for (int k = i; k <= j; k++) {
+                    lanes.get(day.get(k))[1] = laneEnds.size();
+                }
+                i = j + 1;
+            }
+            for (final Db.Event e : day) {
+                int end = eventEnd(e);
+                int[] colors = Theme.COURSE_COLORS[
+                        Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
+                LinearLayout block = Ui.column(this);
+                block.setBackground(Ui.glassTint(this, 14, colors[0],
+                        Color.argb(190, Color.red(colors[1]),
+                                Color.green(colors[1]),
+                                Color.blue(colors[1]))));
+                block.setPadding(Ui.dpi(this, 7), Ui.dpi(this, 6),
+                        Ui.dpi(this, 7), Ui.dpi(this, 6));
+                TextView nm = Ui.text(this, e.title, 13, colors[1], true);
+                nm.setMaxLines(3);
+                block.addView(nm);
+                String meta = Db.fmtMin(e.startMin) + "-" + Db.fmtMin(end);
+                if (!e.place.isEmpty()) meta += "\n" + e.place;
+                TextView mt = Ui.text(this, meta, 11, colors[1], false);
+                mt.setMaxLines(3);
+                block.addView(mt);
+                int eStart = Math.max(dayStart,
+                        Math.min(dayEnd - 30, e.startMin));
+                int eEnd = Math.max(eStart + 30, Math.min(dayEnd, end));
+                int top = Math.round((eStart - dayStart) * pxPerMin);
+                int height = Math.max(Ui.dpi(this, 52),
+                        Math.round((eEnd - eStart) * pxPerMin)
+                                - Ui.dpi(this, 4));
+                int[] laneInfo = lanes.get(e);
+                int lane = laneInfo == null ? 0 : laneInfo[0];
+                int laneCount = laneInfo == null ? 1 : laneInfo[1];
+                int laneW = colW / laneCount;
+                FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                        laneW - Ui.dpi(this, 6), height);
+                blp.leftMargin = gutterW + (wd - 1) * colW
+                        + lane * laneW + Ui.dpi(this, 3);
+                blp.topMargin = top + Ui.dpi(this, 2);
+                grid.addView(block, blp);
+                Glass.applyPressFeedback(block);
+                block.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { editEvent(e); }
+                });
+                block.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        confirmDelete("删除日程",
+                                "确定删除「" + e.title + "」吗？",
+                                new Runnable() {
+                                    @Override public void run() {
+                                        db.deleteEvent(e.id);
+                                        changed();
+                                    }
+                                });
+                        return true;
+                    }
+                });
+            }
+        }
+
+        // Long-press blank space: add an event at that weekday +
+        // time (snapped to 30 minutes), with haptic + cell
+        // highlight feedback (v0.9; plain taps no longer add, so
+        // scrolling never triggers the form by accident). Event
+        // blocks consume their own touches (tap edit/long-press
+        // delete) and never reach this listener.
+        final int fDayStart = dayStart, fDayEnd = dayEnd;
+        final float fPxPerMin = pxPerMin;
+        final int fGutter = gutterW, fColW = colW;
+        final String[] fDateStrs = dateStrs;
+        final FrameLayout fGrid = grid;
+        final float[] downAt = new float[2];
+        final boolean[] longFired = {false};
+        final View[] highlight = {null};
+        final Runnable longPress = new Runnable() {
+            @Override public void run() {
+                float x = downAt[0], y = downAt[1];
+                if (x < fGutter) return;
+                int wd = (int) ((x - fGutter) / fColW) + 1;
+                if (wd < 1 || wd > 7) return;
+                int minute = fDayStart + Math.round(y / fPxPerMin);
+                minute = Math.round(minute / 30f) * 30;
+                minute = Math.max(fDayStart,
+                        Math.min(fDayEnd - 30, minute));
+                longFired[0] = true;
+                fGrid.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.LONG_PRESS);
+                // Highlight the pressed cell briefly.
+                if (highlight[0] != null) fGrid.removeView(highlight[0]);
+                View hl = new View(MainActivity.this);
+                hl.setBackground(Glass.drawable(MainActivity.this, 12,
+                        Color.argb(90, 124, 92, 181), true));
+                FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                        fColW - Ui.dpi(MainActivity.this, 6),
+                        Math.round(60 * fPxPerMin));
+                hlp.leftMargin = fGutter + (wd - 1) * fColW
+                        + Ui.dpi(MainActivity.this, 3);
+                hlp.topMargin = Math.round((minute - fDayStart)
+                        * fPxPerMin);
+                fGrid.addView(hl, hlp);
+                highlight[0] = hl;
+                final int fMinute = minute;
+                final String fDate = fDateStrs[wd];
+                toast(WD_NAMES[wd] + " " + Db.fmtMin(fMinute)
+                        + " · 添加日程");
+                fGrid.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (highlight[0] != null) {
+                            fGrid.removeView(highlight[0]);
+                            highlight[0] = null;
+                        }
+                        editEvent(null, fDate, fMinute);
+                    }
+                }, 260);
+            }
+        };
+        grid.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v,
+                    android.view.MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        downAt[0] = ev.getX();
+                        downAt[1] = ev.getY();
+                        longFired[0] = false;
+                        v.removeCallbacks(longPress);
+                        if (ev.getX() >= fGutter) {
+                            v.postDelayed(longPress, 450);
+                        }
+                        return false;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        if (Math.abs(ev.getX() - downAt[0])
+                                        > Ui.dp(MainActivity.this, 14)
+                                || Math.abs(ev.getY() - downAt[1])
+                                        > Ui.dp(MainActivity.this, 14)) {
+                            v.removeCallbacks(longPress);
+                        }
+                        return false;
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        v.removeCallbacks(longPress);
+                        return longFired[0];
+                    default:
+                        return false;
+                }
+            }
+        });
+
+        // Extra bottom room so the last time label (e.g. 00:00)
+        // is fully visible instead of clipped (v0.9).
+        gridWrap.addView(grid, Ui.lp(gutterW + colW * 7,
+                gridH + Ui.dpi(this, 30)));
+        hscroll.addView(gridWrap);
+        Ui.margins(hscroll, this, 0, 16, 0, 0);
+        page.addView(hscroll);
+
+        if (weekCount == 0) {
+            LinearLayout c = card();
+            c.addView(emptyHint("本周还没有日程\n长按表格空白处或点右上角「添加」记一个"));
+            page.addView(c);
+        }
+        TextView tip = Ui.text(this,
+                landscape ? "点日程块编辑，长按删除 · 长按空白处添加"
+                        : "左右滑动查看整周 · 上下滑动查看全天 · 长按空白处添加",
+                12, Theme.INK_TERTIARY, false);
+        tip.setGravity(Gravity.CENTER);
+        Ui.margins(tip, this, 0, 12, 0, 0);
+        page.addView(tip);
+    }
+
+    private static int eventEnd(Db.Event e) {
+        return e.endMin > e.startMin ? e.endMin : e.startMin + 60;
+    }
+
+    // ---------- todos (complete = eliminate + hide, v0.7) ----------
+    private void buildTodos(LinearLayout page) {
+        int open = db.openTodoCount();
+        LinearLayout head = header("待办",
+                open == 0 ? "全部完成，太棒了" : "还有 " + open + " 项未完成",
+                "＋ 添加", new View.OnClickListener() {
+                    @Override public void onClick(View v) { editTodo(null); }
+                });
+        // keep a handle on the subtitle so counts update in place
+        LinearLayout titles = (LinearLayout) head.getChildAt(0);
+        todoSubtitle = (TextView) titles.getChildAt(1);
+        page.addView(head);
+        todoListBox = Ui.column(this);
+        page.addView(todoListBox);
+        doneBox = Ui.column(this);
+        page.addView(doneBox);
+        refreshTodoSections();
+    }
+
+    private void refreshTodoSections() {
+        if (todoListBox == null) return;
+        todoListBox.removeAllViews();
+        doneBox.removeAllViews();
+        int open = db.openTodoCount();
+        if (todoSubtitle != null) {
+            todoSubtitle.setText(open == 0 ? "全部完成，太棒了"
+                    : "还有 " + open + " 项未完成");
+        }
+        List<Db.Todo> todos = db.todos();
+        List<Db.Todo> done = new ArrayList<>();
+        boolean anyOpen = false;
+        for (Db.Todo t : todos) {
+            if (t.done) done.add(t);
+            else { anyOpen = true; todoListBox.addView(todoCard(t)); }
+        }
+        if (!anyOpen) {
+            LinearLayout c = card();
+            c.addView(emptyHint(todos.isEmpty()
+                    ? "没有待办事项\n作业、复习计划都可以记在这里"
+                    : "全部完成，太棒了"));
+            todoListBox.addView(c);
+        }
+        if (!done.isEmpty()) {
+            TextView toggle = Ui.ghostButton(this,
+                    (showDoneTodos ? "▾ " : "▸ ") + "已完成 " + done.size() + " 条",
+                    Theme.INK_SECONDARY);
+            Ui.margins(toggle, this, 0, 18, 0, 0);
+            toggle.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    showDoneTodos = !showDoneTodos;
+                    refreshTodoSections();
+                }
+            });
+            doneBox.addView(toggle, Ui.lp(-1, -2));
+            if (showDoneTodos) {
+                for (Db.Todo t : done) doneBox.addView(todoCard(t));
+            }
+        }
+    }
+
+    private View todoCard(final Db.Todo t) {
+        final LinearLayout card = card();
+        LinearLayout row = Ui.row(this);
+        final TextView check = Ui.text(this, t.done ? "✓" : "", 16,
+                Color.WHITE, true);
+        check.setGravity(Gravity.CENTER);
+        check.setBackground(t.done
+                ? Ui.circle(this, Theme.ACCENT_GREEN, 0)
+                : Ui.circle(this, Theme.GLASS_STRONG,
+                        Color.argb(255, 150, 162, 190)));
+        int sz = Ui.dpi(this, 30);
+        row.addView(check, Ui.lp(sz, sz));
+
+        LinearLayout texts = Ui.column(this);
+        Ui.margins(texts, this, 14, 0, 0, 0);
+        final TextView title = Ui.text(this, t.title, 16,
+                t.done ? Theme.INK_TERTIARY : Theme.INK, false);
+        if (t.done) {
+            title.setPaintFlags(title.getPaintFlags()
+                    | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        }
+        texts.addView(title);
+        String meta = "";
+        if (!t.courseName.isEmpty()) meta += t.courseName + " · ";
+        if (!t.dueDate.isEmpty()) {
+            meta += "截止 " + t.dueDate;
+            if (t.dueMin >= 0) meta += " " + Db.fmtMin(t.dueMin);
+        }
+        if (!meta.isEmpty()) {
+            texts.addView(Ui.text(this, meta, 13, Theme.INK_SECONDARY, false));
+        }
+        row.addView(texts, Ui.lp(0, -2, 1));
+        if (t.priority == 1 && !t.done) {
+            row.addView(Ui.chip(this, "重要", Color.argb(46, 124, 92, 181),
+                    Theme.PURPLE), Ui.lp(-2, -2));
+        }
+        card.addView(row);
+
+        check.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (t.done) {
+                    // restore from the done section
+                    t.done = false;
+                    db.saveTodo(t);
+                    Widgets.refreshAll(MainActivity.this);
+                    refreshTodoSections();
+                    return;
+                }
+                // Complete: check fills, title strikes through, then the
+                // card eliminates (spring shrink + fade + slide) and its
+                // height collapses so the list closes up. Undo bar shows.
+                t.done = true;
+                db.saveTodo(t);
+                Widgets.refreshAll(MainActivity.this);
+                check.setText("✓");
+                check.setBackground(Ui.circle(MainActivity.this,
+                        Theme.ACCENT_GREEN, 0));
+                title.setPaintFlags(title.getPaintFlags()
+                        | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+                title.setTextColor(Theme.INK_TERTIARY);
+                Spring.pop(check);
+                eliminateCard(card, t);
+            }
+        });
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { editTodo(t); }
+        });
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                confirmDelete("删除待办", "确定删除「" + t.title + "」吗？",
+                        new Runnable() {
+                            @Override public void run() {
+                                db.deleteTodo(t.id);
+                                Widgets.refreshAll(MainActivity.this);
+                                refreshTodoSections();
+                            }
+                        });
+                return true;
+            }
+        });
+        return card;
+    }
+
+    /** Elimination animation, then hide + offer undo. */
+    private void eliminateCard(final View card, final Db.Todo t) {
+        final int startH = card.getHeight();
+        final LinearLayout.LayoutParams lp =
+                (LinearLayout.LayoutParams) card.getLayoutParams();
+        final int startTop = lp.topMargin;
+        android.animation.ValueAnimator anim =
+                android.animation.ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(460);
+        anim.setStartDelay(240); // let the check pop land first
+        anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        anim.addUpdateListener(new android.animation.ValueAnimator
+                .AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(
+                    android.animation.ValueAnimator a) {
+                float f = (Float) a.getAnimatedValue();
+                float shrink = 1f - 0.14f * f;
+                card.setScaleX(shrink);
+                card.setScaleY(shrink);
+                card.setAlpha(1f - f);
+                card.setTranslationX(Ui.dpi(MainActivity.this, 56) * f);
+                if (f > 0.45f && startH > 0) {
+                    float g = (f - 0.45f) / 0.55f;
+                    lp.height = Math.max(0, Math.round(startH * (1f - g)));
+                    lp.topMargin = Math.round(startTop * (1f - g));
+                    card.setLayoutParams(lp);
+                }
+            }
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                refreshTodoSections(); // card gone, done count updated
+                showUndoBar(t);
+            }
+        });
+        anim.start();
+    }
+
+    private void showUndoBar(final Db.Todo t) {
+        hideUndoBar();
+        LinearLayout bar = Ui.row(this);
+        bar.setBackground(Glass.drawable(this, Theme.RADIUS_PILL,
+                Theme.PURPLE_DEEP, true));
+        bar.setPadding(Ui.dpi(this, 20), Ui.dpi(this, 12),
+                Ui.dpi(this, 12), Ui.dpi(this, 12));
+        bar.setElevation(0f);
+        TextView msg = Ui.text(this, "已完成「" + t.title + "」", 14,
+                Color.WHITE, false);
+        msg.setMaxLines(1);
+        msg.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bar.addView(msg, Ui.lp(0, -2, 1));
+        TextView undo = Ui.text(this, "撤销", 15,
+                Color.rgb(255, 214, 130), true);
+        undo.setPadding(Ui.dpi(this, 14), Ui.dpi(this, 6),
+                Ui.dpi(this, 14), Ui.dpi(this, 6));
+        undo.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                t.done = false;
+                db.saveTodo(t);
+                Widgets.refreshAll(MainActivity.this);
+                hideUndoBar();
+                if (currentTab == TAB_TODOS) refreshTodoSections();
+            }
+        });
+        bar.addView(undo, Ui.lp(-2, -2));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2);
+        lp.gravity = Gravity.BOTTOM;
+        lp.setMargins(Ui.dpi(this, 20), 0, Ui.dpi(this, 20), Ui.dpi(this, 104));
+        bar.setLayoutParams(lp);
+        undoBar = bar;
+        rootView.addView(bar);
+        Spring.enter(bar, 0);
+        undoHandler.postDelayed(new Runnable() {
+            @Override public void run() { hideUndoBar(); }
+        }, 4500);
+    }
+
+    private void hideUndoBar() {
+        undoHandler.removeCallbacksAndMessages(null);
+        if (undoBar != null && undoBar.getParent() != null) {
+            ((ViewGroup) undoBar.getParent()).removeView(undoBar);
+        }
+        undoBar = null;
+    }
+
+    // ---------- dialogs & forms ----------
+    private Dialog glassDialog(View contentView) {
+        final Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout panel = Ui.column(this);
+        panel.setBackground(Glass.drawable(this, 32, Theme.GLASS_STRONG, true));
+        int p = Ui.dpi(this, 22);
+        panel.setPadding(p, p, p, p);
+        panel.addView(contentView);
+        scroll.addView(panel);
+        d.setContentView(scroll);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.92),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setGravity(Gravity.CENTER);
+        }
+        // Spring entrance.
+        panel.setAlpha(0f);
+        panel.setScaleX(0.92f);
+        panel.setScaleY(0.92f);
+        panel.post(new Runnable() {
+            @Override public void run() {
+                Spring.animate(0f, 1f, Theme.SPRING_STIFFNESS, Theme.SPRING_DAMPING,
+                        new Spring.Update() {
+                            @Override public void onUpdate(float v) {
+                                panel.setAlpha(Math.max(0f, Math.min(1f, v)));
+                                float s = 0.92f + 0.08f * v;
+                                panel.setScaleX(s);
+                                panel.setScaleY(s);
+                            }
+                        });
+            }
+        });
+        return d;
+    }
+
+    private EditText field(LinearLayout parent, String label, String value, String hint) {
+        TextView lab = Ui.label(this, label);
+        Ui.margins(lab, this, 2, 14, 0, 6);
+        parent.addView(lab);
+        EditText e = new EditText(this);
+        e.setTypeface(Fonts.regular(this));
+        e.setText(value == null ? "" : value);
+        e.setHint(hint);
+        e.setTextSize(16);
+        e.setTextColor(Theme.INK);
+        e.setHintTextColor(Theme.INK_TERTIARY);
+        e.setBackground(Glass.drawable(this, Theme.RADIUS_SMALL, Theme.GLASS_SOFT, false));
+        e.setPadding(Ui.dpi(this, 14), Ui.dpi(this, 12),
+                Ui.dpi(this, 14), Ui.dpi(this, 12));
+        e.setSingleLine(true);
+        parent.addView(e, Ui.lp(-1, -2));
+        return e;
+    }
+
+    private Spinner spinner(LinearLayout parent, String label, String[] items, int selected) {
+        TextView lab = Ui.label(this, label);
+        Ui.margins(lab, this, 2, 14, 0, 6);
+        parent.addView(lab);
+        Spinner sp = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_dropdown_item, items) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                View v = super.getView(pos, convert, parent);
+                if (v instanceof TextView) {
+                    ((TextView) v).setTypeface(Fonts.regular(MainActivity.this));
+                }
+                return v;
+            }
+            @Override public View getDropDownView(int pos, View convert,
+                                                  ViewGroup parent) {
+                View v = super.getDropDownView(pos, convert, parent);
+                if (v instanceof TextView) {
+                    ((TextView) v).setTypeface(Fonts.regular(MainActivity.this));
+                }
+                return v;
+            }
+        };
+        sp.setAdapter(adapter);
+        sp.setSelection(Math.max(0, Math.min(items.length - 1, selected)));
+        sp.setBackground(Glass.drawable(this, Theme.RADIUS_SMALL, Theme.GLASS_SOFT, false));
+        sp.setPadding(Ui.dpi(this, 10), Ui.dpi(this, 10),
+                Ui.dpi(this, 10), Ui.dpi(this, 10));
+        parent.addView(sp, Ui.lp(-1, -2));
+        return sp;
+    }
+
+    /** Tappable time field: wheel picker with direct-input mode. */
+    private TextView timeField(LinearLayout parent, String label,
+                               final int[] holder, final boolean allowClear) {
+        TextView lab = Ui.label(this, label);
+        Ui.margins(lab, this, 2, 14, 0, 6);
+        parent.addView(lab);
+        final TextView t = Ui.text(this, holder[0] >= 0 ? Db.fmtMin(holder[0]) : "未设置",
+                16, Theme.INK, false);
+        t.setBackground(Glass.drawable(this, Theme.RADIUS_SMALL,
+                Theme.GLASS_SOFT, false));
+        t.setPadding(Ui.dpi(this, 14), Ui.dpi(this, 12),
+                Ui.dpi(this, 14), Ui.dpi(this, 12));
+        Glass.applyPressFeedback(t);
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int init = holder[0] >= 0 ? holder[0] : 8 * 60;
+                TimeWheel.show(MainActivity.this, label, init, allowClear,
+                        new TimeWheel.Callback() {
+                            @Override public void onTime(int minutes) {
+                                holder[0] = minutes;
+                                t.setText(minutes >= 0
+                                        ? Db.fmtMin(minutes) : "未设置");
+                            }
+                        });
+            }
+        });
+        parent.addView(t, Ui.lp(-1, -2));
+        return t;
+    }
+
+    private TextView dateField(LinearLayout parent, String label, final String[] holder) {
+        TextView lab = Ui.label(this, label);
+        Ui.margins(lab, this, 2, 14, 0, 6);
+        parent.addView(lab);
+        final TextView t = Ui.text(this,
+                holder[0] == null || holder[0].isEmpty() ? "未设置" : holder[0],
+                16, Theme.INK, false);
+        t.setBackground(Glass.drawable(this, Theme.RADIUS_SMALL, Theme.GLASS_SOFT, false));
+        t.setPadding(Ui.dpi(this, 14), Ui.dpi(this, 12),
+                Ui.dpi(this, 14), Ui.dpi(this, 12));
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Calendar cal = Calendar.getInstance();
+                if (holder[0] != null && holder[0].length() == 10) {
+                    cal.set(Integer.parseInt(holder[0].substring(0, 4)),
+                            Integer.parseInt(holder[0].substring(5, 7)) - 1,
+                            Integer.parseInt(holder[0].substring(8, 10)));
+                }
+                new DatePickerDialog(MainActivity.this,
+                        new DatePickerDialog.OnDateSetListener() {
+                            @Override public void onDateSet(android.widget.DatePicker view,
+                                                            int y, int m, int d) {
+                                holder[0] = String.format("%04d-%02d-%02d", y, m + 1, d);
+                                t.setText(holder[0]);
+                            }
+                        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH),
+                        cal.get(Calendar.DAY_OF_MONTH)).show();
+            }
+        });
+        parent.addView(t, Ui.lp(-1, -2));
+        return t;
+    }
+
+    private void formButtons(LinearLayout parent, final Dialog dialog,
+                             String saveLabel, final Runnable onSave,
+                             final Runnable onDelete) {
+        LinearLayout row = Ui.row(this);
+        Ui.margins(row, this, 0, 22, 0, 0);
+        if (onDelete != null) {
+            TextView del = Ui.ghostButton(this, "删除", Theme.DANGER);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dialog.dismiss();
+                    onDelete.run();
+                }
+            });
+            row.addView(del, Ui.lp(-2, -2));
+            View spacer = new View(this);
+            row.addView(spacer, Ui.lp(0, 1, 1));
+        } else {
+            TextView cancel = Ui.ghostButton(this, "取消", Theme.INK_SECONDARY);
+            cancel.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { dialog.dismiss(); }
+            });
+            row.addView(cancel, Ui.lp(-2, -2));
+            View spacer = new View(this);
+            row.addView(spacer, Ui.lp(0, 1, 1));
+        }
+        TextView save = Ui.primaryButton(this, saveLabel);
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (onSave != null) onSave.run();
+            }
+        });
+        row.addView(save, Ui.lp(-2, -2));
+        parent.addView(row);
+    }
+
+    private void confirmDelete(String title, String message, final Runnable onConfirm) {
+        LinearLayout box = Ui.column(this);
+        box.addView(Ui.text(this, title, 20, Theme.INK, true));
+        TextView msg = Ui.text(this, message, 15, Theme.INK_SECONDARY, false);
+        Ui.margins(msg, this, 0, 8, 0, 0);
+        box.addView(msg);
+        final Dialog d = glassDialog(box);
+        formButtons(box, d, "删除", new Runnable() {
+            @Override public void run() {
+                d.dismiss();
+                onConfirm.run();
+            }
+        }, null);
+        d.show();
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------- course form ----------
+    /** onSavedOverride: when non-null, receives the edited course instead of DB save. */
+    private void editCourse(Db.Course existing,
+                            final java.util.function.Consumer<Db.Course> onSavedOverride) {
+        final Db.Course c = existing == null ? new Db.Course() : existing;
+        if (existing == null) {
+            c.weekday = Db.weekdayOf(Calendar.getInstance());
+            c.startMin = 8 * 60;
+            c.endMin = 9 * 60 + 40;
+            c.colorIndex = db.courses().size() % Theme.COURSE_COLORS.length;
+        }
+        LinearLayout box = Ui.column(this);
+        box.addView(Ui.text(this, existing == null ? "添加课程" : "编辑课程",
+                22, Theme.INK, true));
+        final EditText name = field(box, "课程名称", c.name, "如：高等数学");
+        final Spinner wd = spinner(box, "星期",
+                new String[]{"周一", "周二", "周三", "周四", "周五", "周六", "周日"},
+                c.weekday - 1);
+        final int[] start = {c.startMin};
+        final int[] end = {c.endMin};
+        timeField(box, "开始时间", start, false);
+        timeField(box, "结束时间", end, false);
+        final EditText room = field(box, "教室", c.room, "如：教学一楼 201");
+        final EditText teacher = field(box, "教师", c.teacher, "选填");
+        final EditText weeks = field(box, "周次备注", c.weeks, "如：1-16周 / 单周");
+
+        final Dialog d = glassDialog(box);
+        Runnable delete = null;
+        if (existing != null && existing.id > 0 && onSavedOverride == null) {
+            delete = new Runnable() {
+                @Override public void run() {
+                    db.deleteCourse(c.id);
+                    changed();
+                }
+            };
+        }
+        formButtons(box, d, "保存", new Runnable() {
+            @Override public void run() {
+                String n = name.getText().toString().trim();
+                if (n.isEmpty()) { toast("请填写课程名称"); return; }
+                if (end[0] <= start[0]) { toast("结束时间要晚于开始时间"); return; }
+                c.name = n;
+                c.weekday = wd.getSelectedItemPosition() + 1;
+                c.startMin = start[0];
+                c.endMin = end[0];
+                c.room = room.getText().toString().trim();
+                c.teacher = teacher.getText().toString().trim();
+                c.weeks = weeks.getText().toString().trim();
+                c.sample = false;
+                d.dismiss();
+                if (onSavedOverride != null) {
+                    onSavedOverride.accept(c);
+                } else {
+                    db.saveCourse(c);
+                    changed();
+                }
+            }
+        }, delete);
+        d.show();
+    }
+
+    // ---------- event form ----------
+    private void editEvent(Db.Event existing) { editEvent(existing, null); }
+
+    private void editEvent(Db.Event existing, String presetDate) {
+        editEvent(existing, presetDate, -1);
+    }
+
+    private void editEvent(Db.Event existing, String presetDate,
+                           int presetStartMin) {
+        final Db.Event e = existing == null ? new Db.Event() : existing;
+        if (existing == null) {
+            e.date = presetDate != null && !presetDate.isEmpty()
+                    ? presetDate : Db.fmtDate(Calendar.getInstance());
+            e.startMin = presetStartMin >= 0 ? presetStartMin : 19 * 60;
+            e.endMin = Math.min(e.startMin + 60, 23 * 60 + 59);
+        }
+        LinearLayout box = Ui.column(this);
+        box.addView(Ui.text(this, existing == null ? "添加日程" : "编辑日程",
+                22, Theme.INK, true));
+        final EditText title = field(box, "标题", e.title, "如：期中考试");
+        final String[] date = {e.date};
+        dateField(box, "日期", date);
+        final int[] start = {e.startMin};
+        final int[] end = {e.endMin};
+        timeField(box, "开始时间", start, true);
+        timeField(box, "结束时间", end, true);
+        final EditText place = field(box, "地点", e.place, "选填");
+        final EditText note = field(box, "备注", e.note, "选填");
+
+        final Dialog d = glassDialog(box);
+        Runnable delete = null;
+        if (existing != null && existing.id > 0) {
+            delete = new Runnable() {
+                @Override public void run() {
+                    db.deleteEvent(e.id);
+                    changed();
+                }
+            };
+        }
+        formButtons(box, d, "保存", new Runnable() {
+            @Override public void run() {
+                String t = title.getText().toString().trim();
+                if (t.isEmpty()) { toast("请填写标题"); return; }
+                if (date[0] == null || date[0].isEmpty()) { toast("请选择日期"); return; }
+                if (start[0] >= 0 && end[0] >= 0 && end[0] <= start[0]) {
+                    toast("结束时间要晚于开始时间");
+                    return;
+                }
+                e.title = t;
+                e.date = date[0];
+                e.startMin = start[0];
+                e.endMin = end[0];
+                e.place = place.getText().toString().trim();
+                e.note = note.getText().toString().trim();
+                e.sample = false;
+                db.saveEvent(e);
+                d.dismiss();
+                changed();
+            }
+        }, delete);
+        d.show();
+    }
+
+    // ---------- todo form ----------
+    private void editTodo(Db.Todo existing) {
+        final Db.Todo t = existing == null ? new Db.Todo() : existing;
+        if (existing == null) {
+            t.dueDate = Db.fmtDate(Calendar.getInstance());
+            t.dueMin = 23 * 60;
+        }
+        LinearLayout box = Ui.column(this);
+        box.addView(Ui.text(this, existing == null ? "添加待办" : "编辑待办",
+                22, Theme.INK, true));
+        final EditText title = field(box, "内容", t.title, "如：完成高数作业");
+        final EditText course = field(box, "关联课程", t.courseName, "选填，如：高等数学");
+        final String[] due = {t.dueDate};
+        dateField(box, "截止日期", due);
+        final int[] dueMin = {t.dueMin};
+        timeField(box, "截止时间", dueMin, true);
+        final Spinner pri = spinner(box, "优先级",
+                new String[]{"普通", "重要"}, t.priority);
+
+        final Dialog d = glassDialog(box);
+        Runnable delete = null;
+        if (existing != null && existing.id > 0) {
+            delete = new Runnable() {
+                @Override public void run() {
+                    db.deleteTodo(t.id);
+                    changed();
+                }
+            };
+        }
+        formButtons(box, d, "保存", new Runnable() {
+            @Override public void run() {
+                String s = title.getText().toString().trim();
+                if (s.isEmpty()) { toast("请填写待办内容"); return; }
+                t.title = s;
+                t.courseName = course.getText().toString().trim();
+                t.dueDate = due[0] == null ? "" : due[0];
+                t.dueMin = dueMin[0];
+                t.priority = pri.getSelectedItemPosition();
+                t.sample = false;
+                db.saveTodo(t);
+                d.dismiss();
+                changed();
+            }
+        }, delete);
+        d.show();
+    }
+
+// ---------- settings ----------
+    // Deliberately minimal (v0.4): version, data clearing, and the
+    // add-a-widget tutorial with one-tap pin buttons. Nothing else.
+    private void buildSettings(LinearLayout page) {
+        page.addView(header("设置", "Nylon Ease", null, null));
+
+        // Version
+        LinearLayout ver = card();
+        int verPad = Ui.dpi(this, 22);
+        ver.setPadding(verPad, verPad, verPad, verPad);
+        LinearLayout verRow = Ui.row(this);
+        ImageView petIcon = new ImageView(this);
+        petIcon.setImageResource(R.drawable.nylon_pet_idle);
+        petIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        verRow.addView(petIcon, Ui.lp(Ui.dpi(this, 72), Ui.dpi(this, 72)));
+        LinearLayout verTexts = Ui.column(this);
+        // v0.8: generous breathing room between Nylon and the wordmark.
+        Ui.margins(verTexts, this, 30, 0, 0, 0);
+        verTexts.addView(Ui.brand(this, "Nylon Ease", 22, Theme.PURPLE_DEEP));
+        TextView verSub = Ui.text(this,
+                "版本 " + Updater.currentVersionName(this)
+                        + "（" + Updater.currentVersionCode(this) + "）"
+                        + " · 需 Android 14 或更高",
+                13, Theme.INK_SECONDARY, false);
+        Ui.margins(verSub, this, 0, 8, 0, 0);
+        verTexts.addView(verSub);
+        verRow.addView(verTexts, Ui.lp(0, -2, 1));
+        ver.addView(verRow);
+        page.addView(ver);
+
+        // Data clearing
+        TextView secD = Ui.label(this, "数据");
+        Ui.margins(secD, this, 4, 22, 0, 0);
+        page.addView(secD);
+        LinearLayout data = card();
+        if (db.hasSampleData()) {
+            TextView clearSample = Ui.ghostButton(this, "清空示例数据", Theme.PURPLE);
+            clearSample.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    db.clearSampleData();
+                    toast("示例数据已清空");
+                    changed();
+                }
+            });
+            data.addView(clearSample, Ui.lp(-1, -2));
+        }
+        TextView clearAll = Ui.ghostButton(this, "清空全部数据", Theme.DANGER);
+        if (db.hasSampleData()) Ui.margins(clearAll, this, 0, 20, 0, 0);
+        clearAll.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                confirmDelete("清空全部数据",
+                        "课程、日程、待办都会被删除，且无法恢复。确定吗？",
+                        new Runnable() {
+                            @Override public void run() {
+                                db.clearAllData();
+                                toast("已清空全部数据");
+                                changed();
+                            }
+                        });
+            }
+        });
+        data.addView(clearAll, Ui.lp(-1, -2));
+        page.addView(data);
+
+        // Add-a-widget tutorial + one-tap pin
+        TextView secW = Ui.label(this, "添加桌面小组件");
+        Ui.margins(secW, this, 4, 22, 0, 0);
+        page.addView(secW);
+        LinearLayout widgetCard = card();
+        widgetCard.addView(Ui.text(this,
+                "点下面的按钮，可以直接把小组件添加到桌面，"
+                        + "不用去小组件列表里翻找：",
+                14, Theme.INK_SECONDARY, false));
+        String[][] pinTargets = {
+                {"添加「待办」小组件", "Widgets$TodoWidget"},
+                {"添加「我的课程表」小组件", "Widgets$TimetableWidget"},
+                {"添加「日程」小组件", "Widgets$ScheduleWidget"},
+                {"添加「今日安排」小组件", "Widgets$TodayWidget"},
+                {"添加「下一节课」小组件", "Widgets$NextWidget"},
+        };
+        for (final String[] target : pinTargets) {
+            TextView btn = Ui.ghostButton(this, target[0], Theme.PURPLE);
+            Ui.margins(btn, this, 0, 16, 0, 0);
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    pinWidget(target[1], target[0]);
+                }
+            });
+            widgetCard.addView(btn, Ui.lp(-1, -2));
+        }
+        TextView manual = Ui.text(this,
+                "如果点按钮没有反应（部分桌面不支持一键添加），"
+                        + "也可以手动添加：\n"
+                        + "1. 长按桌面空白处\n"
+                        + "2. 点「小组件」或「窗口小工具」\n"
+                        + "3. 找到 Nylon Ease，里面有待办、我的课程表、"
+                        + "日程、今日安排、下一节课\n"
+                        + "4. 长按想要的小组件，拖到桌面松手",
+                14, Theme.INK_SECONDARY, false);
+        Ui.margins(manual, this, 0, 20, 0, 0);
+        widgetCard.addView(manual);
+        page.addView(widgetCard);
+
+        // Check for updates (GitHub Releases, v0.9)
+        TextView secU = Ui.label(this, "更新");
+        Ui.margins(secU, this, 4, 26, 0, 0);
+        page.addView(secU);
+        LinearLayout updateCard = card();
+        updateCard.addView(Ui.text(this,
+                "当前版本 " + Updater.currentVersionName(this)
+                        + "。点下面按钮自动检测 GitHub 上有没有"
+                        + "新版本，有的话下载后自动打开安装。",
+                14, Theme.INK_SECONDARY, false));
+        final TextView checkBtn = Ui.ghostButton(this, "检查更新",
+                Theme.PURPLE);
+        Ui.margins(checkBtn, this, 0, 16, 0, 0);
+        checkBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                checkForUpdate(checkBtn);
+            }
+        });
+        updateCard.addView(checkBtn, Ui.lp(-1, -2));
+        page.addView(updateCard);
+
+        // About the author (v0.9)
+        TextView secA = Ui.label(this, "作者");
+        Ui.margins(secA, this, 4, 26, 0, 0);
+        page.addView(secA);
+        LinearLayout authorCard = card();
+        LinearLayout authorRow = Ui.row(this);
+        ImageView authorPet = new ImageView(this);
+        authorPet.setImageResource(R.drawable.nylon_pet_laptop);
+        authorPet.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        authorRow.addView(authorPet,
+                Ui.lp(Ui.dpi(this, 72), Ui.dpi(this, 72)));
+        LinearLayout authorTexts = Ui.column(this);
+        Ui.margins(authorTexts, this, 18, 0, 0, 0);
+        authorTexts.addView(Ui.text(this, "光光", 20, Theme.INK, true));
+        TextView intro = Ui.text(this,
+                "尼龙的铲屎官。白天写代码，晚上被 DDL 追，"
+                        + "顺手把课表、日程和待办都塞进了这只小恶魔里。",
+                14, Theme.INK_SECONDARY, false);
+        Ui.margins(intro, this, 0, 6, 0, 0);
+        authorTexts.addView(intro);
+        TextView contactHint = Ui.text(this,
+                "点我看联系方式 ›", 13, Theme.PURPLE, true);
+        Ui.margins(contactHint, this, 0, 8, 0, 0);
+        authorTexts.addView(contactHint);
+        authorRow.addView(authorTexts, Ui.lp(0, -2, 1));
+        authorCard.addView(authorRow);
+        // Tapping 光光 opens the contact submenu (v0.10).
+        authorRow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                vibrate(16, 90);
+                showAuthorContacts();
+            }
+        });
+        TextView githubBtn = Ui.ghostButton(this,
+                "去 GitHub 看看 · github.com/Stansteria", Theme.PURPLE);
+        Ui.margins(githubBtn, this, 0, 18, 0, 0);
+        githubBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/Stansteria")));
+                } catch (Exception e) {
+                    toast("没有可用的浏览器");
+                }
+            }
+        });
+        authorCard.addView(githubBtn, Ui.lp(-1, -2));
+        page.addView(authorCard);
+    }
+
+    /** Author contact submenu: Xiaohongshu + Gmail (v0.10). */
+    private void showAuthorContacts() {
+        LinearLayout box = Ui.column(this);
+        LinearLayout head = Ui.row(this);
+        ImageView pet = new ImageView(this);
+        pet.setImageResource(R.drawable.nylon_pet_wave);
+        pet.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        head.addView(pet, Ui.lp(Ui.dpi(this, 54), Ui.dpi(this, 54)));
+        TextView title = Ui.text(this, "光光的联系方式", 20,
+                Theme.INK, true);
+        Ui.margins(title, this, 14, 0, 0, 0);
+        head.addView(title, Ui.lp(0, -2, 1));
+        box.addView(head);
+
+        final Dialog[] ref = new Dialog[1];
+        TextView xhs = Ui.ghostButton(this,
+                "小红书 · 95624887333", Theme.PURPLE);
+        Ui.margins(xhs, this, 0, 20, 0, 0);
+        xhs.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (ref[0] != null) ref[0].dismiss();
+                openXiaohongshu();
+            }
+        });
+        box.addView(xhs, Ui.lp(-1, -2));
+        TextView xhsHint = Ui.text(this,
+                "点上面跳转小红书找我（按小红书号搜索）",
+                12, Theme.INK_TERTIARY, false);
+        Ui.margins(xhsHint, this, 4, 8, 0, 0);
+        box.addView(xhsHint);
+
+        TextView mail = Ui.ghostButton(this,
+                "Gmail · stansteria@gmail.com", Theme.PURPLE);
+        Ui.margins(mail, this, 0, 16, 0, 0);
+        mail.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (ref[0] != null) ref[0].dismiss();
+                try {
+                    startActivity(new Intent(Intent.ACTION_SENDTO,
+                            Uri.parse("mailto:stansteria@gmail.com")));
+                } catch (Exception e) {
+                    copyText("stansteria@gmail.com");
+                    toast("没有邮件应用，邮箱已复制");
+                }
+            }
+        });
+        box.addView(mail, Ui.lp(-1, -2));
+        TextView mailHint = Ui.text(this,
+                "点上面发邮件给我", 12, Theme.INK_TERTIARY, false);
+        Ui.margins(mailHint, this, 4, 8, 0, 0);
+        box.addView(mailHint);
+
+        Dialog d = glassDialog(box);
+        ref[0] = d;
+        d.show();
+    }
+
+    private void copyText(String text) {
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager)
+                            getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData
+                        .newPlainText("Nylon Ease", text));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Open the author's Xiaohongshu. A 小红书号 is not the internal
+     * userId a profile deep link needs, so the best available route
+     * is the app's search deep link for the number; fall back to
+     * launching the app, then the web search, copying the number so
+     * it can be pasted either way.
+     */
+    private void openXiaohongshu() {
+        copyText("95624887333");
+        String[] deepLinks = {
+            "xhsdiscover://search/result?keyword=95624887333",
+            "xhsdiscover://search/result?keyword=%E5%85%89%E5%85%89",
+        };
+        for (String link : deepLinks) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+                i.setPackage("com.xingin.xhs");
+                startActivity(i);
+                toast("小红书号已复制：95624887333");
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Intent launch = getPackageManager()
+                    .getLaunchIntentForPackage("com.xingin.xhs");
+            if (launch != null) {
+                startActivity(launch);
+                toast("小红书号已复制，粘贴搜索：95624887333");
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+                    "https://www.xiaohongshu.com/search_result"
+                            + "?keyword=95624887333")));
+        } catch (Exception e) {
+            toast("小红书号已复制：95624887333");
+        }
+    }
+
+    /** Settings "检查更新": query GitHub Releases, download and
+     *  hand to the system installer when a newer version exists. */
+    private void checkForUpdate(final TextView btn) {
+        btn.setText("正在检查…");
+        btn.setEnabled(false);
+        Updater.checkGithub(this, new Updater.CheckCallback() {
+            @Override public void onResult(final Updater.UpdateInfo info,
+                                           boolean hasUpdate) {
+                btn.setText("检查更新");
+                btn.setEnabled(true);
+                if (!hasUpdate) {
+                    toast("已经是最新版本（"
+                            + Updater.currentVersionName(MainActivity.this)
+                            + "）");
+                    return;
+                }
+                LinearLayout box = Ui.column(MainActivity.this);
+                box.addView(Ui.text(MainActivity.this,
+                        "发现新版本 " + info.versionName, 20,
+                        Theme.INK, true));
+                if (info.notes != null && !info.notes.trim().isEmpty()) {
+                    TextView notes = Ui.text(MainActivity.this,
+                            info.notes.trim(), 14,
+                            Theme.INK_SECONDARY, false);
+                    notes.setMaxLines(8);
+                    Ui.margins(notes, MainActivity.this, 0, 10, 0, 0);
+                    box.addView(notes);
+                }
+                final Dialog d = glassDialog(box);
+                formButtons(box, d, "下载并安装", new Runnable() {
+                    @Override public void run() {
+                        d.dismiss();
+                        downloadUpdate(btn, info);
+                    }
+                }, null);
+                d.show();
+            }
+
+            @Override public void onError(String message) {
+                btn.setText("检查更新");
+                btn.setEnabled(true);
+                toast(message);
+            }
+        });
+    }
+
+    private void downloadUpdate(final TextView btn,
+                                Updater.UpdateInfo info) {
+        btn.setEnabled(false);
+        btn.setText("正在下载更新…");
+        Updater.download(this, info.apkUrl, new Updater.Progress() {
+            @Override public void onProgress(int percent) {
+                btn.setText(percent >= 0
+                        ? "正在下载更新… " + percent + "%"
+                        : "正在下载更新…");
+            }
+
+            @Override public void onDone(java.io.File apk) {
+                btn.setText("检查更新");
+                btn.setEnabled(true);
+                toast("下载完成，正在打开安装");
+                Updater.installApk(MainActivity.this, apk);
+            }
+
+            @Override public void onError(String message) {
+                btn.setText("检查更新");
+                btn.setEnabled(true);
+                toast("下载失败：" + message);
+            }
+        });
+    }
+
+    /** Ask the launcher to pin a widget (AppWidgetManager, API 26+). */
+    private void pinWidget(String providerClass, String label) {
+        try {
+            android.appwidget.AppWidgetManager mgr =
+                    android.appwidget.AppWidgetManager.getInstance(this);
+            if (!mgr.isRequestPinAppWidgetSupported()) {
+                toast("当前桌面不支持一键添加，请按下面的步骤手动添加");
+                return;
+            }
+            android.content.ComponentName provider =
+                    new android.content.ComponentName(this,
+                            "com.lzg.studentschedule." + providerClass);
+            boolean ok = mgr.requestPinAppWidget(provider, null, null);
+            toast(ok ? "已请求添加，请在桌面上确认位置"
+                    : "当前桌面不支持一键添加，请按下面的步骤手动添加");
+        } catch (Exception e) {
+            toast("添加失败，请按下面的步骤手动添加");
+        }
+    }
+
+    // ---------- image import ----------
+    private void pickImage() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(i, REQ_PICK_IMAGE);
+        } catch (Exception e) {
+            toast("没有可用的图片选择器");
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_IMAGE || resultCode != RESULT_OK
+                || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+
+        LinearLayout loading = Ui.column(this);
+        loading.addView(Ui.text(this, "正在识别课表…", 20, Theme.INK, true));
+        final TextView hint = Ui.text(this,
+                "在手机本地识别，图片不会上传。请稍等。",
+                14, Theme.INK_SECONDARY, false);
+        Ui.margins(hint, this, 0, 8, 0, 0);
+        loading.addView(hint);
+        final Dialog loadingDialog = glassDialog(loading);
+        loadingDialog.setCancelable(false);
+        loadingDialog.show();
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                Bitmap bitmap = null;
+                String error = null;
+                try {
+                    bitmap = decodeScaled(uri, 2200);
+                    if (bitmap == null) error = "图片读取失败，请换一张图片";
+                } catch (Exception e) {
+                    error = "图片读取失败：" + e.getMessage();
+                }
+                final Bitmap bmp = bitmap;
+                final String err = error;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (err != null) {
+                            loadingDialog.dismiss();
+                            toast(err);
+                            return;
+                        }
+                        Ocr.recognizeTimetable(bmp, new Ocr.Callback() {
+                            @Override public void onProgress(String message) {
+                                hint.setText(message
+                                        + "\n在手机本地识别，图片不会上传。");
+                            }
+
+                            @Override public void onResult(
+                                    List<TimetableParser.Candidate> candidates,
+                                    String raw, int blockCount) {
+                                loadingDialog.dismiss();
+                                showImportPreview(candidates, raw, blockCount);
+                            }
+
+                            @Override public void onError(String message) {
+                                loadingDialog.dismiss();
+                                toast("识别失败：" + message);
+                            }
+                        });
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private Bitmap decodeScaled(Uri uri, int maxDim) throws Exception {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        InputStream in = getContentResolver().openInputStream(uri);
+        BitmapFactory.decodeStream(in, null, bounds);
+        if (in != null) in.close();
+        int sample = 1;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        in = getContentResolver().openInputStream(uri);
+        Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+        if (in != null) in.close();
+        return bmp;
+    }
+
+    private void showImportPreview(final List<TimetableParser.Candidate> candidates,
+                                   final String rawText, final int blockCount) {
+        LinearLayout box = Ui.column(this);
+        box.addView(Ui.text(this, "识别结果", 22, Theme.INK, true));
+        TextView sub = Ui.text(this, candidates.isEmpty()
+                ? "没有识别出课程。可以查看识别原文核对，换一张更清晰、"
+                        + "包含星期和时间的课表截图再试，或手动添加。"
+                : "共识别出 " + candidates.size() + " 门课程"
+                        + (blockCount > 0
+                                ? "（定位到 " + blockCount + " 个课程色块）" : "")
+                        + "，已按星期和时间排序。勾选要导入的，"
+                        + "点任意一门可修改；标「待确认」的请重点核对。",
+                14, Theme.INK_SECONDARY, false);
+        Ui.margins(sub, this, 0, 8, 0, 0);
+        box.addView(sub);
+
+        final List<CheckBox> checks = new ArrayList<>();
+        final List<Db.Course> courses = new ArrayList<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            TimetableParser.Candidate cand = candidates.get(i);
+            Db.Course c = new Db.Course();
+            c.name = cand.name;
+            c.weekday = cand.weekday;
+            c.startMin = cand.startMin;
+            c.endMin = cand.endMin;
+            c.room = cand.room;
+            c.teacher = cand.teacher;
+            c.weeks = cand.weeks;
+            c.colorIndex = (db.courses().size() + i) % Theme.COURSE_COLORS.length;
+            courses.add(c);
+
+            LinearLayout row = Ui.row(this);
+            row.setBackground(Ui.glass(this, Theme.RADIUS_SMALL,
+                    Theme.GLASS_SOFT));
+            row.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 10),
+                    Ui.dpi(this, 12), Ui.dpi(this, 10));
+            Ui.margins(row, this, 0, 10, 0, 0);
+            CheckBox cb = new CheckBox(this);
+            cb.setTypeface(Fonts.regular(this));
+            cb.setChecked(cand.confidence >= 50);
+            checks.add(cb);
+            row.addView(cb, Ui.lp(-2, -2));
+            final TextView label = Ui.text(this,
+                    courseSummary(c) + candidateWarning(cand),
+                    15, Theme.INK, false);
+            Ui.margins(label, this, 8, 0, 0, 0);
+            row.addView(label, Ui.lp(0, -2, 1));
+            final int idx = i;
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    editCourse(courses.get(idx),
+                            new java.util.function.Consumer<Db.Course>() {
+                                @Override public void accept(Db.Course edited) {
+                                    courses.set(idx, edited);
+                                    label.setText(courseSummary(edited));
+                                }
+                            });
+                }
+            });
+            box.addView(row, Ui.lp(-1, -2));
+        }
+
+        final TextView rawView = Ui.text(this, rawText == null ? "" : rawText,
+                12, Theme.INK_SECONDARY, false);
+        rawView.setVisibility(View.GONE);
+        rawView.setBackground(Ui.glass(this, Theme.RADIUS_SMALL,
+                Theme.GLASS_SOFT));
+        rawView.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 10),
+                Ui.dpi(this, 12), Ui.dpi(this, 10));
+        Ui.margins(rawView, this, 0, 12, 0, 0);
+
+        final Dialog[] previewRef = new Dialog[1];
+        TextView manualBtn = Ui.ghostButton(this, "手动添加一门课程", Theme.ACCENT);
+        Ui.margins(manualBtn, this, 0, 16, 0, 0);
+        manualBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (previewRef[0] != null) previewRef[0].dismiss();
+                editCourse(null, null);
+            }
+        });
+        box.addView(manualBtn, Ui.lp(-1, -2));
+
+        TextView toggleRaw = Ui.ghostButton(this, "查看识别原文", Theme.INK_SECONDARY);
+        Ui.margins(toggleRaw, this, 0, 16, 0, 0);
+        toggleRaw.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                rawView.setVisibility(rawView.getVisibility() == View.VISIBLE
+                        ? View.GONE : View.VISIBLE);
+            }
+        });
+        box.addView(toggleRaw, Ui.lp(-1, -2));
+        box.addView(rawView, Ui.lp(-1, -2));
+
+        final Dialog d = glassDialog(box);
+        previewRef[0] = d;
+        formButtons(box, d, candidates.isEmpty() ? "知道了" : "导入所选课程",
+                new Runnable() {
+                    @Override public void run() {
+                        int n = 0;
+                        for (int i = 0; i < courses.size(); i++) {
+                            if (checks.get(i).isChecked()) {
+                                db.saveCourse(courses.get(i));
+                                n++;
+                            }
+                        }
+                        d.dismiss();
+                        if (n > 0) {
+                            boolean hadSample = db.hasSampleData();
+                            db.clearSampleCourses();
+                            toast("已导入 " + n + " 门课程"
+                                    + (hadSample ? "，示例课程已清除" : ""));
+                            currentTab = TAB_TABLE;
+                            changed();
+                        }
+                    }
+                }, null);
+        d.show();
+    }
+
+    private String candidateWarning(TimetableParser.Candidate cand) {
+        StringBuilder sb = new StringBuilder();
+        if (cand.weekdayInferred) sb.append("星期为推断");
+        if (cand.timeInferred) {
+            if (sb.length() > 0) sb.append("、");
+            sb.append("时间为推断");
+        }
+        if (cand.confidence < 50) {
+            if (sb.length() > 0) sb.append("、");
+            sb.append("识别把握低");
+        }
+        return sb.length() == 0 ? "" : "\n⚠ 待确认：" + sb;
+    }
+
+    private String courseSummary(Db.Course c) {
+        String s = c.name + "\n" + WD_NAMES[c.weekday] + " "
+                + Db.fmtMin(c.startMin) + "-" + Db.fmtMin(c.endMin);
+        if (!c.room.isEmpty()) s += " · " + c.room;
+        if (!c.teacher.isEmpty()) s += " · " + c.teacher;
+        if (!c.weeks.isEmpty()) s += " · " + c.weeks;
+        return s;
+    }
+}

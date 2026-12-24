@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nylon Ease</string>
+    <string name="widget_today_name">Nylon Ease 今日安排</string>
+    <string name="widget_today_desc">今日课程、下一节与待办数量</string>
+    <string name="widget_next_name">Nylon Ease 下一节课</string>
+    <string name="widget_next_desc">正在上或下一节课的时间与教室</string>
+    <string name="widget_schedule_name">Nylon Ease 日程</string>
+    <string name="widget_schedule_desc">今日日程，可上下滑动查看</string>
+    <string name="widget_todo_name">Nylon Ease 待办</string>
+    <string name="widget_todo_desc">未完成待办与条数</string>
+    <string name="widget_timetable_name">Nylon Ease 我的课程表</string>
+    <string name="widget_timetable_desc">全日课程表，可滑动并切换日期</string>
+</resources>

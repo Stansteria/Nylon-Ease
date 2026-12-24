@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One row of the 今日安排 widget. Dot is a coloured "●" (RemoteViews-safe). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingTop="3dp" android:paddingBottom="3dp">
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_today_row_dot"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="●" android:textSize="9sp" android:textColor="#FF3B6FB5"/>
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_today_row_title"
+        android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:layout_marginLeft="8dp"
+        android:maxLines="1" android:ellipsize="end"
+        android:text="课程" android:textSize="15sp" android:textStyle="bold"
+        android:textColor="#FF1E1A2C"/>
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_today_row_meta"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginLeft="8dp"
+        android:maxLines="1" android:ellipsize="end"
+        android:text="08:00–09:40" android:textSize="12sp"
+        android:textColor="#FF544C6C"/>
+</LinearLayout>

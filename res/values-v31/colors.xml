@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ dynamic colour from the wallpaper; blended with
+         light purple at runtime for the frosted widget tint. -->
+    <color name="widget_frost">@android:color/system_accent1_100</color>
+</resources>

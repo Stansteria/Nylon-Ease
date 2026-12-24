@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 待办 2x2 (resizable): first open todo top-left, big count top-right,
+     more todos below, round "+" bottom-right. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingLeft="18dp" android:paddingRight="18dp"
+        android:paddingTop="16dp" android:paddingBottom="14dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <LinearLayout
+                android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <LinearLayout
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_ring"
+                        android:layout_width="15dp" android:layout_height="15dp"
+                        android:layout_marginTop="3dp"
+                        android:background="@drawable/widget_ring"/>
+                    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_first"
+                        android:layout_width="0dp" android:layout_height="wrap_content"
+                        android:layout_weight="1" android:layout_marginLeft="8dp"
+                        android:maxLines="2" android:ellipsize="end"
+                        android:lineSpacingMultiplier="1.1"
+                        android:text="完成高数习题册" android:textSize="16sp"
+                        android:textStyle="bold"
+                        android:textColor="#FF1E1A2C"/>
+                </LinearLayout>
+                <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_first_meta"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginLeft="23dp" android:layout_marginTop="3dp"
+                    android:maxLines="1" android:ellipsize="end"
+                    android:text="今天 23:00 · 高等数学" android:textSize="12sp"
+                    android:textColor="#FF544C6C"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:orientation="vertical"
+                android:gravity="end">
+                <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_count"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:includeFontPadding="false"
+                    android:text="2" android:textSize="30sp" android:textStyle="bold"
+                    android:textColor="#FF8A6414"/>
+                <TextView android:fontFamily="@font/nylon"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="条待办" android:textSize="12sp"
+                    android:textColor="#FF544C6C"/>
+            </LinearLayout>
+        </LinearLayout>
+
+
+        <!-- Rows added at runtime; static row below is preview only. -->
+        <LinearLayout android:id="@+id/widget_todo_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="vertical">
+            <LinearLayout
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical"
+                android:paddingTop="4dp" android:paddingBottom="4dp">
+                <TextView android:fontFamily="@font/nylon" android:layout_width="13dp" android:layout_height="13dp"
+                    android:background="@drawable/widget_ring_dim"/>
+                <TextView android:fontFamily="@font/nylon" android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:layout_marginLeft="8dp"
+                    android:maxLines="1" android:ellipsize="end"
+                    android:text="预习数据结构第三章" android:textSize="14sp"
+                    android:textColor="#FF1E1A2C"/>
+                <TextView android:fontFamily="@font/nylon" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginLeft="8dp"
+                    android:text="明天" android:textSize="12sp"
+                    android:textColor="#FF6E6390"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_todo_more"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:paddingRight="46dp"
+            android:maxLines="1" android:ellipsize="end"
+            android:text="" android:textSize="12sp"
+            android:textColor="#FF6E6390"/>
+    </LinearLayout>
+
+    <TextView android:fontFamily="@font/nylon" android:id="@+id/widget_plus"
+        android:layout_width="34dp" android:layout_height="34dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginRight="12dp" android:layout_marginBottom="12dp"
+        android:background="@drawable/widget_plus"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:text="+" android:textSize="20sp" android:textStyle="bold"
+        android:textColor="#FFFFFFFF"/>
+</FrameLayout>
