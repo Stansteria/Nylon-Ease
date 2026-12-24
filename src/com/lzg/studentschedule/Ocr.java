@@ -97,6 +97,9 @@ public final class Ocr {
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
         List<BlockDetector.Block> blocks = BlockDetector.detect(pixels, w, h);
         blocks = TimetableParser.splitStacked(blocks, lines);
+        // Full-screen screenshots: drop page furniture outside the
+        // header-anchored grid (sidebar menu, browser toolbar).
+        blocks = TimetableParser.filterToGrid(blocks, lines, w, h);
 
         if (blocks.isEmpty() || blocks.size() > 80) {
             final List<TimetableParser.Candidate> fallback =

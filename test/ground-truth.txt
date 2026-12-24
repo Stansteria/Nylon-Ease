@@ -44,3 +44,23 @@ week11-chinese | 芯片与系统 | 3 | 15:45 | 17:20 | F3-b203
 week11-chinese | 习近平 | 4 | 10:40 | 12:15 | F3-b209
 week11-chinese | 人工智能 | 4 | 14:00 | 17:20 | D3-b315
 week11-chinese | 工程数学 | 5 | 08:50 | 10:25 | F3-b408
+# CUHK(SZ) SIS full-screen browser screenshot: sidebar + browser chrome
+# noise, green cells, Wed-evening orange overlap cell duplicating the
+# two tutorials also shown in green cells above/below it.
+cuhksz-sis-fullscreen | DAI1000 | 1 | 08:30 | 09:20 | DBuilding208
+cuhksz-sis-fullscreen | CSC1001 | 1 | 13:30 | 14:50 | BBuilding201
+cuhksz-sis-fullscreen | MAT2040 | 2 | 08:30 | 09:50 | ComplexC201
+cuhksz-sis-fullscreen | ENG1001 | 2 | 10:30 | 11:50 | DBuilding113
+cuhksz-sis-fullscreen | CHI1000 | 2 | 13:30 | 14:50 | CBuilding109
+cuhksz-sis-fullscreen | MAT1001 | 2 | 15:30 | 17:20 | ComplexC301
+cuhksz-sis-fullscreen | CSC1001 | 3 | 13:30 | 14:50 | BBuilding201
+cuhksz-sis-fullscreen | PED1104 | 3 | 15:30 | 17:20 | SportsComplex301
+cuhksz-sis-fullscreen | CSC1001 | 3 | 18:00 | 18:50 | DBuilding414
+cuhksz-sis-fullscreen | MAT2040 | 3 | 19:00 | 19:50 | BBuilding301
+cuhksz-sis-fullscreen | MAT2040 | 4 | 08:30 | 09:50 | ComplexC201
+cuhksz-sis-fullscreen | ENG1001 | 4 | 10:30 | 11:50 | DBuilding113
+cuhksz-sis-fullscreen | CHI1000 | 4 | 13:30 | 14:50 | CBuilding109
+cuhksz-sis-fullscreen | MAT1001 | 4 | 15:30 | 17:20 | ComplexC301
+cuhksz-sis-fullscreen | DDA1000 | 5 | 13:30 | 14:20 | CBuilding302
+cuhksz-sis-fullscreen | CEC1000 | 5 | 14:30 | 17:20 | ComplexC303
+cuhksz-sis-fullscreen | MAT1001 | 5 | 19:00 | 20:20 | CBuilding106

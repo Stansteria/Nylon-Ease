@@ -194,12 +194,14 @@ for (Candidate c: out) {
 if (c.weekday == 0) c.weekday = 1;
 if (c.startMin < 0) c.startMin = 8 * 60;
 if (c.endMin <= c.startMin) c.endMin = c.startMin + 100;
-boolean dup = false;
+Candidate dup = null;
 for (Candidate d: dedup) {
-if (d.name.equals(c.name) && d.weekday == c.weekday
-&& d.startMin == c.startMin) { dup = true; break;}
+if (sameCourse(d, c)) { dup = d; break;}
 }
-if (!dup) dedup.add(c);
+if (dup == null) dedup.add(c);
+else if (candidateScore(c) > candidateScore(dup)) {
+dedup.set(dedup.indexOf(dup), c);
+}
 }
 return dedup;
 }
@@ -397,6 +399,7 @@ return c;
      */
     public static List<BlockDetector.Block> splitStacked(
             List<BlockDetector.Block> blocks, List<OcrLine> lines) {
+        blocks = mergeEmptyFragments(blocks, lines);
         List<BlockDetector.Block> out = new ArrayList<>();
         for (BlockDetector.Block b : blocks) {
             List<OcrLine> inside = new ArrayList<>();
@@ -447,6 +450,91 @@ return c;
             out.add(new BlockDetector.Block(b.left, prev, b.right, b.bottom));
         }
         return out;
+    }
+
+    /**
+     * A tall course cell crossed by a pale hour gridline can be
+     * detected as two stacked fragments, the text-bearing part plus an
+     * empty tail (e.g. a 19:00-20:20 tutorial in a web timetable).
+     * Merge a fragment that contains no course content (no course
+     * code, time range, "@place" or Chinese name line) into a touching
+     * same-column neighbour that does. Two guards keep a real course
+     * whose text whole-image OCR simply missed (white text on pastel)
+     * from being swallowed: the fragment must be clearly shorter
+     * than its host, and the host must carry an explicit time range
+     * (web-timetable style), so the merged cell's identity is already
+     * pinned by its own text.
+     */
+    private static List<BlockDetector.Block> mergeEmptyFragments(
+            List<BlockDetector.Block> blocks, List<OcrLine> lines) {
+        List<BlockDetector.Block> out = new ArrayList<>(blocks);
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (int i = 0; i < out.size() && !changed; i++) {
+                for (int j = 0; j < out.size(); j++) {
+                    if (i == j) continue;
+                    BlockDetector.Block empty = out.get(i);
+                    BlockDetector.Block host = out.get(j);
+                    if (blockHasCourseContent(empty, lines)
+                            || !blockHasCourseContent(host, lines)
+                            || !blockHasExplicitTime(host, lines)
+                            || empty.height() >= 0.85 * host.height()) {
+                        continue;
+                    }
+                    int overlapX = Math.min(empty.right, host.right)
+                            - Math.max(empty.left, host.left);
+                    if (overlapX < 0.7 * Math.min(empty.width(),
+                            host.width())) continue;
+                    int gap = Math.max(empty.top, host.top)
+                            - Math.min(empty.bottom, host.bottom);
+                    if (gap > 0.3 * empty.height() + 12) continue;
+                    out.set(j, new BlockDetector.Block(
+                            Math.min(empty.left, host.left),
+                            Math.min(empty.top, host.top),
+                            Math.max(empty.right, host.right),
+                            Math.max(empty.bottom, host.bottom)));
+                    out.remove(i);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean blockHasExplicitTime(
+            BlockDetector.Block b, List<OcrLine> lines) {
+        for (OcrLine l : lines) {
+            if (l.cx() >= b.left && l.cx() <= b.right
+                    && l.cy() >= b.top && l.cy() <= b.bottom
+                    && TIME_RANGE.matcher(l.text).find()) return true;
+        }
+        return false;
+    }
+
+    private static boolean blockHasCourseContent(
+            BlockDetector.Block b, List<OcrLine> lines) {
+        for (OcrLine l : lines) {
+            if (l.cx() < b.left || l.cx() > b.right
+                    || l.cy() < b.top || l.cy() > b.bottom) continue;
+            String t = l.text.trim();
+            if (t.isEmpty()) continue;
+            Matcher code = CODE_PAT.matcher(t);
+            if (code.find() && code.group(1).matches(".*[A-Z].*")) {
+                return true;
+            }
+            if (TIME_RANGE.matcher(t).find() || AT_PAT.matcher(t).find()
+                    || SECTION_RANGE.matcher(t).find()
+                    || SECTION_ONE.matcher(t).find()) return true;
+            int cjk = 0;
+            for (int k = 0; k < t.length(); k++) {
+                char ch = t.charAt(k);
+                if (ch >= '\u4e00' && ch <= '\u9fa5') cjk++;
+            }
+            if (cjk >= 3) return true;
+        }
+        return false;
     }
 
     /**
@@ -572,7 +660,7 @@ return c;
                 rest.add(t);
             }
             c.name = name.toString().trim();
-            c.room = joinSpace(rest);
+            c.room = normaliseEnglishRoom(joinSpace(rest));
             return c;
         }
 
@@ -619,6 +707,21 @@ return c;
             c.confidence = 40;
         }
         return c;
+    }
+
+    /**
+     * Whole-image OCR often glues an English room into one token
+     * ("TeachingDBuilding208", "TeachingComplexC201"); restore the
+     * word boundaries so the preview shows a readable place.
+     */
+    private static String normaliseEnglishRoom(String s) {
+        s = s.replaceAll("(?i)(Teaching|Sports)(Complex|Building)",
+                "$1 $2");
+        s = s.replaceAll("(?i)(Teaching)\\s*([A-Z])\\s*(Building)",
+                "$1 $2 $3");
+        s = s.replaceAll("(?i)(Complex|Building|Centre|Center)"
+                + "([A-Z]?\\d)", "$1 $2");
+        return s.replaceAll("\\s+", " ").trim();
     }
 
     private static boolean looksLikeRoom(String t) {
@@ -690,6 +793,149 @@ return c;
 
     // ---------- weekday inference from header anchors / clustering ----------
 
+    /** Weekday header row fit: column centre x = a*weekday + b. */
+    private static final class HeaderFit {
+        double a, b;
+        int rowY, found, below;
+        final int[] hx = new int[8];
+        final boolean[] hFound = new boolean[8];
+    }
+
+    /**
+     * Locate the weekday header row among all OCR lines and fit the
+     * column pitch. Full-screen screenshots carry weekday labels that
+     * are not headers (a "Display Options" panel listing Monday..
+     * Sunday in checkboxes below the grid, a hamburger icon read as
+     * "三" in the browser toolbar), so rows are scored by distinct
+     * weekdays first and by how many blocks lie below the row second:
+     * the real header sits above the whole grid. Returns null when no
+     * weekday label exists at all.
+     */
+    private static HeaderFit findHeaderFit(
+            List<BlockDetector.Block> blocks, List<OcrLine> lines,
+            int imgW, int imgH) {
+        List<OcrLine> candLines = new ArrayList<>();
+        List<Integer> candWd = new ArrayList<>();
+        for (OcrLine l : lines) {
+            if (l.cy() < imgH * 0.010) continue;
+            int wd = headerWeekday(l.text);
+            if (wd >= 1) { candLines.add(l); candWd.add(wd); }
+        }
+        if (candLines.isEmpty()) return null;
+        int bestRowY = -1, bestCount = -1, bestBelow = -1;
+        for (int i = 0; i < candLines.size(); i++) {
+            int rowY = candLines.get(i).cy();
+            boolean[] seen = new boolean[8];
+            int cnt = 0;
+            for (int j = 0; j < candLines.size(); j++) {
+                if (Math.abs(candLines.get(j).cy() - rowY)
+                        <= imgH * 0.02 && !seen[candWd.get(j)]) {
+                    seen[candWd.get(j)] = true; cnt++;
+                }
+            }
+            int below = 0;
+            for (BlockDetector.Block blk : blocks) {
+                if (blk.top > rowY) below++;
+            }
+            if (cnt > bestCount
+                    || (cnt == bestCount && below > bestBelow)
+                    || (cnt == bestCount && below == bestBelow
+                            && (bestRowY < 0 || rowY < bestRowY))) {
+                bestCount = cnt; bestBelow = below; bestRowY = rowY;
+            }
+        }
+        HeaderFit fit = new HeaderFit();
+        fit.rowY = bestRowY;
+        fit.below = bestBelow;
+        for (int i = 0; i < candLines.size(); i++) {
+            OcrLine l = candLines.get(i);
+            int wd = candWd.get(i);
+            if (Math.abs(l.cy() - bestRowY) <= imgH * 0.02
+                    && !fit.hFound[wd]) {
+                fit.hFound[wd] = true; fit.hx[wd] = l.cx();
+            }
+        }
+        for (int wd = 1; wd <= 7; wd++) if (fit.hFound[wd]) fit.found++;
+        if (fit.found >= 2) {
+            // Least-squares fit (tolerates a missing header). With
+            // >= 4 anchors, drop one gross outlier (misread weekday)
+            // if doing so much improves the fit.
+            double[] ab = fitWeekdayLine(fit.hx, fit.hFound);
+            if (fit.found >= 4) {
+                double baseRms = fitResidual(fit.hx, fit.hFound, ab, -1);
+                int worstWd = -1;
+                double worstRes = 0;
+                for (int wd = 1; wd <= 7; wd++) if (fit.hFound[wd]) {
+                    double r = Math.abs(fit.hx[wd] - (ab[0] * wd + ab[1]));
+                    if (r > worstRes) { worstRes = r; worstWd = wd; }
+                }
+                if (worstWd > 0 && worstRes > 0.35 * ab[0]) {
+                    double[] refit = fitWeekdayLine(fit.hx, fit.hFound,
+                            worstWd);
+                    if (fitResidual(fit.hx, fit.hFound, refit, worstWd)
+                            < 0.5 * baseRms) {
+                        fit.hFound[worstWd] = false;
+                        fit.found--;
+                        ab = refit;
+                    }
+                }
+            }
+            fit.a = ab[0]; fit.b = ab[1];
+        }
+        return fit;
+    }
+
+    private static boolean headerFitPlausible(HeaderFit fit,
+            List<BlockDetector.Block> blocks, int imgW) {
+        if (fit == null || fit.found < 2) return false;
+        // Pitch sane, Monday/Sunday centres on-screen, and the row
+        // above at least half the blocks. (Not "Sunday centre near
+        // the rightmost block": a Mon-Thu-only timetable under a
+        // Mon-Sun header is perfectly normal.)
+        double a = fit.a, b = fit.b;
+        return a >= imgW * 0.05 && a <= imgW * 0.32
+                && b + a >= -0.5 * a && b + 7 * a <= imgW + 0.5 * a
+                && fit.below * 2 >= blocks.size();
+    }
+
+    /**
+     * Drop detected blocks that cannot be course cells once the
+     * header row is known: page furniture in a full-screen screenshot
+     * (browser toolbar above the header, a highlighted sidebar menu
+     * item left of the Monday column, a wide short options bar).
+     * No-op without a trustworthy header fit (>= 3 anchors), and
+     * never drops half or more of the blocks.
+     */
+    public static List<BlockDetector.Block> filterToGrid(
+            List<BlockDetector.Block> blocks, List<OcrLine> lines,
+            int imgW, int imgH) {
+        if (blocks.size() < 3) return blocks;
+        HeaderFit fit = findHeaderFit(blocks, lines, imgW, imgH);
+        if (fit == null || fit.found < 3
+                || !headerFitPlausible(fit, blocks, imgW)) {
+            return blocks;
+        }
+        List<Integer> hs = new ArrayList<>();
+        for (BlockDetector.Block blk : blocks) hs.add(blk.height());
+        int medH = medianInt(hs);
+        List<BlockDetector.Block> out = new ArrayList<>();
+        for (BlockDetector.Block blk : blocks) {
+            if (blk.cy() <= fit.rowY) continue; // browser toolbar etc.
+            double wd = (blk.cx() - fit.b) / fit.a;
+            if (wd < 0.45 || wd > 7.55) continue; // sidebar / off-grid
+            // Wide short bar spanning several columns: options/nav
+            // furniture, not a (tall) fused course row.
+            if (blk.width() > 2.2 * fit.a && blk.height() < 0.6 * medH) {
+                continue;
+            }
+            out.add(blk);
+        }
+        if (out.size() < Math.max(3, (blocks.size() + 1) / 2)) {
+            return blocks;
+        }
+        return out;
+    }
+
     /** Returns weekday 1..7 per block; sets inferred[] flags. */
     public static int[] inferWeekdays(List<BlockDetector.Block> blocks,
                                       List<OcrLine> lines, int imgW, int imgH,
@@ -697,91 +943,20 @@ return c;
         int n = blocks.size();
         int[] out = new int[n];
         if (n == 0) return out;
-        int gridTop = Integer.MAX_VALUE;
-        for (BlockDetector.Block b : blocks) gridTop = Math.min(gridTop, b.top);
+        HeaderFit fit = findHeaderFit(blocks, lines, imgW, imgH);
+        int found = fit == null ? 0 : fit.found;
+        int[] hx = fit == null ? new int[8] : fit.hx;
+        boolean[] hFound = fit == null ? new boolean[8] : fit.hFound;
 
-        // Header anchors: weekday labels above the grid. Collect all
-        // candidates, then keep only the row (clustered by y) with the
-        // most distinct weekdays — status-bar OCR garbage can otherwise
-        // poison the fit with a stray weekday character.
-        int[] hx = new int[8];
-        boolean[] hFound = new boolean[8];
-        List<OcrLine> candLines = new ArrayList<>();
-        List<Integer> candWd = new ArrayList<>();
-        for (OcrLine l : lines) {
-            if (l.cy() >= gridTop || l.cy() < imgH * 0.010) continue;
-            int wd = headerWeekday(l.text);
-            if (wd >= 1) { candLines.add(l); candWd.add(wd); }
-        }
-        int bestRowY = -1, bestRowCount = 0;
-        for (int i = 0; i < candLines.size(); i++) {
-            boolean[] seen = new boolean[8];
-            int cnt = 0;
-            for (int j = 0; j < candLines.size(); j++) {
-                if (Math.abs(candLines.get(j).cy() - candLines.get(i).cy())
-                        <= imgH * 0.02 && !seen[candWd.get(j)]) {
-                    seen[candWd.get(j)] = true; cnt++;
-                }
+        if (found >= 2 && headerFitPlausible(fit, blocks, imgW)) {
+            double a = fit.a, b = fit.b;
+            for (int i = 0; i < n; i++) {
+                int wd = (int) Math.round((blocks.get(i).cx() - b) / a);
+                wd = Math.max(1, Math.min(7, wd));
+                out[i] = wd;
+                inferred[i] = !hFound[wd];
             }
-            if (cnt > bestRowCount) {
-                bestRowCount = cnt; bestRowY = candLines.get(i).cy();
-            }
-        }
-        if (bestRowY >= 0) {
-            for (int i = 0; i < candLines.size(); i++) {
-                OcrLine l = candLines.get(i);
-                int wd = candWd.get(i);
-                if (Math.abs(l.cy() - bestRowY) <= imgH * 0.02 && !hFound[wd]) {
-                    hFound[wd] = true; hx[wd] = l.cx();
-                }
-            }
-        }
-        int found = 0;
-        for (int wd = 1; wd <= 7; wd++) if (hFound[wd]) found++;
-
-        if (found >= 2) {
-            // Least-squares fit x = a*wd + b (tolerates a missing header,
-            // e.g. "一" read as a dash or missed entirely). With >= 4
-            // anchors, drop one gross outlier (misread weekday) if
-            // doing so much improves the fit.
-            double[] fit = fitWeekdayLine(hx, hFound);
-            if (found >= 4) {
-                double baseRms = fitResidual(hx, hFound, fit, -1);
-                int worstWd = -1;
-                double worstRes = 0;
-                for (int wd = 1; wd <= 7; wd++) if (hFound[wd]) {
-                    double r = Math.abs(hx[wd] - (fit[0] * wd + fit[1]));
-                    if (r > worstRes) { worstRes = r; worstWd = wd; }
-                }
-                if (worstWd > 0 && worstRes > 0.35 * fit[0]) {
-                    double[] refit = fitWeekdayLine(hx, hFound, worstWd);
-                    if (fitResidual(hx, hFound, refit, worstWd)
-                            < 0.5 * baseRms) {
-                        hFound[worstWd] = false;
-                        fit = refit;
-                    }
-                }
-            }
-            double a = fit[0], b = fit[1];
-            // Plausibility: column pitch and predicted grid position
-            // must match the blocks, else the "headers" were toolbar
-            // garbage and clustering below is safer.
-            int gridLeft = Integer.MAX_VALUE, gridRight = Integer.MIN_VALUE;
-            for (BlockDetector.Block blk : blocks) {
-                gridLeft = Math.min(gridLeft, blk.left);
-                gridRight = Math.max(gridRight, blk.right);
-            }
-            boolean plausible = a >= imgW * 0.05 && a <= imgW * 0.32
-                    && b + a >= gridLeft - a && b + 7 * a <= gridRight + 2 * a;
-            if (plausible) {
-                for (int i = 0; i < n; i++) {
-                    int wd = (int) Math.round((blocks.get(i).cx() - b) / a);
-                    wd = Math.max(1, Math.min(7, wd));
-                    out[i] = wd;
-                    inferred[i] = !hFound[wd];
-                }
-                return out;
-            }
+            return out;
         }
         if (found == 1 && singleAnchorPlausible(blocks, hx, hFound, imgW)) {
             // One anchor: pitch from typical block width.
@@ -964,12 +1139,20 @@ return c;
         int[][] out = new int[n][];
         if (n == 0) return out;
         int gridLeft = Integer.MAX_VALUE;
-        for (BlockDetector.Block b : blocks) gridLeft = Math.min(gridLeft, b.left);
+        int gridTop = Integer.MAX_VALUE;
+        for (BlockDetector.Block b : blocks) {
+            gridLeft = Math.min(gridLeft, b.left);
+            gridTop = Math.min(gridTop, b.top);
+        }
 
         List<int[]> anchors = new ArrayList<>(); // {y, minutes}
         List<int[]> sectionAnchors = new ArrayList<>(); // {y, start, end}
         for (OcrLine l : lines) {
             if (l.right > gridLeft + imgW * 0.02) continue; // must be in gutter
+            // The status-bar clock of a full-screen screenshot sits in
+            // the top-left corner and reads as a gutter time; real
+            // gutter labels are never far above the first course row.
+            if (l.cy() < gridTop - imgH * 0.10) continue;
             String t = l.text.trim();
             // Section-only gutter: "1-2节" / "第1节" (no clock times).
             if (t.length() <= 8) {
@@ -1031,19 +1214,11 @@ return c;
                 return Integer.compare(x[0], y[0]);
             }
         });
-        // Keep a strictly increasing (y, minutes) subsequence.
-        List<int[]> clean = new ArrayList<>();
-        for (int[] a : anchors) {
-            if (!clean.isEmpty()) {
-                int[] last = clean.get(clean.size() - 1);
-                if (a[1] <= last[1]) continue;                // out of order
-                // Duplicate row, unless it is the end of a range label
-                // paired with the start just above it.
-                if (a[0] - last[0] < imgH * 0.008
-                        && a[0] - last[0] > 4) continue;
-            }
-            clean.add(a);
-        }
+        // Keep the longest strictly increasing (y, minutes)
+        // subsequence. A greedy first-wins pass lets one stray anchor
+        // (status-bar clock, sidebar time) evict every real gutter
+        // label below it; the longest chain is the real gutter.
+        List<int[]> clean = longestIncreasingAnchors(anchors);
         if (clean.size() < 3) {
             if (sectionAnchors.size() >= 3) {
                 return inferFromSections(blocks, sectionAnchors, inferred);
@@ -1160,6 +1335,34 @@ return c;
             out[i] = new int[]{start, end};
             inferred[i] = true; // row-inferred unless block text overrides
         }
+        return out;
+    }
+
+    /** Longest subsequence with strictly increasing minutes. */
+    private static List<int[]> longestIncreasingAnchors(
+            List<int[]> anchors) {
+        int n = anchors.size();
+        List<int[]> out = new ArrayList<>();
+        if (n == 0) return out;
+        int[] len = new int[n];
+        int[] parent = new int[n];
+        int best = 0;
+        for (int i = 0; i < n; i++) {
+            len[i] = 1;
+            parent[i] = -1;
+            for (int j = 0; j < i; j++) {
+                if (anchors.get(j)[1] < anchors.get(i)[1]
+                        && anchors.get(j)[0] < anchors.get(i)[0]
+                        && len[j] + 1 > len[i]) {
+                    len[i] = len[j] + 1;
+                    parent[i] = j;
+                }
+            }
+            if (len[i] > len[best]) best = i;
+        }
+        List<int[]> rev = new ArrayList<>();
+        for (int i = best; i >= 0; i = parent[i]) rev.add(anchors.get(i));
+        for (int i = rev.size() - 1; i >= 0; i--) out.add(rev.get(i));
         return out;
     }
 
@@ -1290,12 +1493,94 @@ return c;
         return best;
     }
 
+    /**
+     * Split block text holding several English-code courses into one
+     * segment per course (segment starts at its code line; any stray
+     * lines above the first code stay with the first course).
+     */
+    private static List<String> splitCodeSegments(String text) {
+        List<String> lines = new ArrayList<>();
+        for (String ln : text.split("\n")) {
+            String t = ln.trim();
+            if (!t.isEmpty()) lines.add(t);
+        }
+        List<Integer> starts = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            Matcher m = CODE_PAT.matcher(lines.get(i));
+            if (m.find() && m.group(1).matches(".*[A-Z].*")) {
+                starts.add(i);
+            }
+        }
+        List<String> out = new ArrayList<>();
+        if (starts.size() < 2) {
+            out.add(text);
+            return out;
+        }
+        for (int k = 0; k < starts.size(); k++) {
+            int from = k == 0 ? 0 : starts.get(k);
+            int to = k + 1 < starts.size() ? starts.get(k + 1)
+                    : lines.size();
+            StringBuilder sb = new StringBuilder();
+            for (int i = from; i < to; i++) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(lines.get(i));
+            }
+            out.add(sb.toString());
+        }
+        return out;
+    }
+
+    /** Normalised identity for de-duplication: code/name without
+     *  spacing, punctuation or the Lecture/Tutorial type word, so the
+     *  same course read slightly differently in two cells still
+     *  counts as one. */
+    private static String dedupKey(Candidate c) {
+        String k = c.name.toUpperCase()
+                .replaceAll("[^A-Z0-9\\u4e00-\\u9fa5]", "");
+        for (String type : new String[]{"LECTURE", "TUTORIAL",
+                "LABORATORY", "SEMINAR", "CLASSWORK", "EXERCISE", "LAB"}) {
+            if (k.endsWith(type) && k.length() > type.length()) {
+                k = k.substring(0, k.length() - type.length());
+                break;
+            }
+        }
+        return k;
+    }
+
+    private static boolean sameCourse(Candidate a, Candidate b) {
+        return a.weekday == b.weekday
+                && Math.abs(a.startMin - b.startMin) <= 5
+                && !dedupKey(a).isEmpty()
+                && dedupKey(a).equals(dedupKey(b));
+    }
+
+    private static int candidateScore(Candidate c) {
+        return c.confidence
+                + (c.room.isEmpty() ? 0 : 10 + Math.min(10, c.room.length()))
+                + (c.endMin > c.startMin ? 5 : 0);
+    }
+
     // ---------- assemble candidates from blocks + per-block OCR ----------
 
     public static List<Candidate> assemble(List<BlockDetector.Block> blocks,
                                            List<String> blockTexts,
                                            List<OcrLine> wholeLines,
                                            int imgW, int imgH) {
+        List<BlockDetector.Block> gridBlocks =
+                filterToGrid(blocks, wholeLines, imgW, imgH);
+        if (gridBlocks.size() != blocks.size()) {
+            List<String> gridTexts = new ArrayList<>();
+            for (BlockDetector.Block gb : gridBlocks) {
+                int idx = -1;
+                for (int i = 0; i < blocks.size(); i++) {
+                    if (blocks.get(i) == gb) { idx = i; break; }
+                }
+                gridTexts.add(idx >= 0 && idx < blockTexts.size()
+                        ? blockTexts.get(idx) : "");
+            }
+            blocks = gridBlocks;
+            blockTexts = gridTexts;
+        }
         int n = blocks.size();
         boolean[] wdInf = new boolean[n];
         boolean[] timeInf = new boolean[n];
@@ -1349,39 +1634,60 @@ return c;
             else if (cropText.trim().length() >= insideText.trim().length()) {
                 text = cropText;
             } else text = insideText;
-            Candidate c = parseBlockText(text);
-            c.weekday = weekdays[i];
-            c.weekdayInferred = wdInf[i];
-            if (c.startMin < 0) {
-                if (times[i] != null) {
-                    c.startMin = times[i][0];
-                    c.endMin = times[i][1];
-                    c.timeInferred = true;
-                } else {
-                    c.startMin = 8 * 60;
-                    c.endMin = 9 * 60 + 40;
-                    c.timeInferred = true;
-                    c.confidence = Math.min(c.confidence, 50);
+            // One detected block can still hold two stacked courses
+            // (an orange "overlap" cell listing both tutorials) when
+            // splitStacked had no whole-image lines to cut on; split
+            // the block text at each course-code line instead.
+            for (String segment : splitCodeSegments(text)) {
+                Candidate c = parseBlockText(segment);
+                c.weekday = weekdays[i];
+                c.weekdayInferred = wdInf[i];
+                boolean defaultTime = false;
+                if (c.startMin < 0) {
+                    if (times[i] != null) {
+                        c.startMin = times[i][0];
+                        c.endMin = times[i][1];
+                        c.timeInferred = true;
+                    } else {
+                        c.startMin = 8 * 60;
+                        c.endMin = 9 * 60 + 40;
+                        c.timeInferred = true;
+                        defaultTime = true;
+                        c.confidence = Math.min(c.confidence, 50);
+                    }
                 }
+                if (c.name.isEmpty()) {
+                    c.name = "未识别课程";
+                    c.confidence = Math.min(c.confidence, 30);
+                }
+                if (c.weekdayInferred) {
+                    c.confidence = Math.min(c.confidence, 80);
+                }
+                if (c.timeInferred) c.confidence = Math.min(c.confidence, 85);
+                // Page furniture that survived block detection (a
+                // highlighted sidebar item, an empty cell fragment)
+                // yields no explicit/gutter time, no room, no course
+                // code and no Chinese name. A real course keeps at
+                // least one of those.
+                if (defaultTime && c.room.isEmpty()
+                        && !c.name.matches(".*[\\u4e00-\\u9fa5].*")
+                        && !CODE_PAT.matcher(c.name).find()) {
+                    continue;
+                }
+                out.add(c);
             }
-            if (c.name.isEmpty()) {
-                c.name = "未识别课程";
-                c.confidence = Math.min(c.confidence, 30);
-            }
-            if (c.weekdayInferred) c.confidence = Math.min(c.confidence, 80);
-            if (c.timeInferred) c.confidence = Math.min(c.confidence, 85);
-            out.add(c);
         }
-        // Drop exact duplicates (split artifacts), keep the surer one.
+        // Drop duplicates (split artifacts, and the same course
+        // listed both in its own cell and inside an overlap cell),
+        // keeping the better-read copy.
         List<Candidate> dedup = new ArrayList<>();
         for (Candidate c : out) {
             Candidate dup = null;
             for (Candidate d : dedup) {
-                if (d.name.equals(c.name) && d.weekday == c.weekday
-                        && d.startMin == c.startMin) { dup = d; break; }
+                if (sameCourse(d, c)) { dup = d; break; }
             }
             if (dup == null) dedup.add(c);
-            else if (c.confidence > dup.confidence) {
+            else if (candidateScore(c) > candidateScore(dup)) {
                 dedup.set(dedup.indexOf(dup), c);
             }
         }

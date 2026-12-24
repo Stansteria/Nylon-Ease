@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end desktop test of structure-first recognition on the three
+# End-to-end desktop test of structure-first recognition on the four
 # real timetable fixtures. Java does block detection + coordinate
 # inference + text parsing (the exact code shipped in the APK);
 # RapidOCR stands in for on-device ML Kit between the two Java phases.
@@ -17,7 +17,7 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/lzg/studentschedule/TimetableParser.java \
   test/FixtureTest.java
 
-for name in cuhk-english week7-chinese week11-chinese; do
+for name in cuhk-english week7-chinese week11-chinese cuhksz-sis-fullscreen; do
   img="test-fixtures/$name.jpg"
   out="build/fixture-out/$name"
   mkdir -p "$out"

@@ -5,79 +5,136 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.util.Random;
+
 /**
- * Opening CG, zipper style (v0.13, per user direction — replaces
- * the torn-paper opening):
+ * Opening CG, zipper style (v0.14 rework per user feedback:
+ * "动画背景可以换成原本的纯色+小棍子装饰，而且动画快一点，
+ * 中间不要卡顿"):
  *
  * <ol>
- *   <li>The whole screen is a deep-purple curtain closed by a
- *       vertical zipper down the middle, "NYLON" printed across
- *       it. Nylon hangs at the top gripping the zipper pull.</li>
+ *   <li>Plain solid deep-purple curtain (no gradient, no fabric
+ *       folds) scattered with small hand-drawn stick / sparkle
+ *       marks, closed by a vertical zipper down the middle with
+ *       "NYLON" printed across it. Nylon hangs at the top
+ *       gripping the zipper pull.</li>
  *   <li>Nylon hauls the pull down the centre; the teeth part
- *       above the slider, the two curtain halves peel open in a
- *       widening wedge (the printed letters split with them),
+ *       above the slider and the two halves peel open in a
+ *       widening wedge (print and sticks split with them),
  *       revealing the homepage already laid out underneath —
  *       this view is a transparent overlay, so there is no
  *       flash or black frame.</li>
- *   <li>At the bottom the halves sweep off to the sides and
- *       Nylon hops aside waving goodbye.</li>
+ *   <li>The sweep-off overlaps the end of the zip pull (no
+ *       dead beat between phases) and Nylon hops aside waving.</li>
  * </ol>
  *
- * ~2.4s, tap to skip, cold start only. Choreographer-driven
- * (display vsync), paints/paths pre-allocated, the timeline is
- * a pure function of elapsed time.
+ * ~1.7s total, tap to skip, cold start only. Anti-stutter:
+ * bitmaps and the typeface are decoded once in the constructor
+ * (before {@link #start()}), stick / teeth / stitch geometry is
+ * pre-allocated in {@link #onSizeChanged}, and the frame loop is
+ * a single reused Choreographer callback clocked by the vsync
+ * frame timestamp. {@link #onDraw} allocates nothing, triggers
+ * no layout, and batches teeth / stitches / sticks into a few
+ * {@code drawLines} calls instead of hundreds of save/rotate/
+ * round-rect draws. The motion curves keep a non-zero minimum
+ * velocity and the phases overlap, so there is no point where
+ * everything momentarily stops ("中间卡顿").
  */
 public final class SplashView extends View {
-    private static final long DURATION_MS = 2400;
+    private static final long DURATION_MS = 1700;
 
-    // Timeline (seconds).
-    private static final float GRAB_END = 0.35f;    // Nylon grips, anticipation
-    private static final float ZIP_START = 0.35f;   // pull starts down
-    private static final float ZIP_END = 1.75f;     // pull reaches the bottom
-    private static final float SWEEP_END = 2.35f;   // halves sweep off, wave
+    // Timeline (seconds). The pull moves from the very first
+    // frame (the grip dip is just body language, not a hold),
+    // and the sweep starts while the pull is still travelling,
+    // so the two phases hand over with no dead segment.
+    private static final float GRAB_END = 0.18f;    // grip dip only
+    private static final float ZIP_END = 1.22f;     // pull reaches bottom
+    private static final float SWEEP_START = 0.98f; // halves start off
+    private static final float SWEEP_END = 1.68f;   // halves gone, wave done
 
-    private static final int CURTAIN = Color.rgb(56, 32, 98);       // deep purple
-    private static final int CURTAIN_DARK = Color.rgb(44, 23, 80);
-    private static final int CURTAIN_BACK = Color.rgb(104, 74, 158); // peeled-back side
-    private static final int TAPE = Color.rgb(38, 20, 68);           // zipper tape
-    private static final int TEETH = Color.rgb(216, 202, 238);       // pale teeth
+    private static final int CURTAIN = Color.rgb(56, 32, 98);   // solid deep purple
+    private static final int TAPE = Color.rgb(38, 20, 68);      // zipper tape
+    private static final int TEETH = Color.rgb(216, 202, 238);  // pale teeth
     private static final int TEETH_DARK = Color.rgb(150, 130, 190);
-    private static final int METAL = Color.rgb(226, 220, 240);       // slider / pull
+    private static final int METAL = Color.rgb(226, 220, 240);  // slider / pull
     private static final int METAL_DARK = Color.rgb(140, 126, 170);
     private static final int STITCH = Color.argb(90, 230, 220, 250);
+    private static final int STICK = Color.argb(100, 216, 202, 238);
+    private static final int SUBTITLE = Color.argb(200, 216, 202, 238);
+    private static final int HIGHLIGHT = Color.argb(160, 255, 255, 255);
+
+    // Small-stick decoration: sticks plus a few 2-segment
+    // sparkles, all batched into one drawLines per curtain half.
+    private static final int STICK_COUNT = 34;
+    private static final int SPARKLE_COUNT = 6;
+    private static final int SEG_COUNT = STICK_COUNT + SPARKLE_COUNT * 2;
 
     private final Runnable onDone;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF rect = new RectF();
-    private final Rect textBounds = new Rect();
+    private final float density;
+    private final Typeface displayFont;
     private Bitmap nylonBmp;   // gripping / pulling pose
     private Bitmap waveBmp;    // goodbye wave at the end
 
-    private long startNs;
+    // Stick spec (normalised centre, angle, half-length in dp),
+    // generated once; scaled to pixels in onSizeChanged.
+    private final float[] stickSpec = new float[SEG_COUNT * 4];
+    private final float[] stickSegs = new float[SEG_COUNT * 4];
+    // Pre-allocated batch buffers (sized in onSizeChanged).
+    private float[] teethEven = new float[0];
+    private float[] teethOdd = new float[0];
+    private float[] stitchSegs = new float[0];
+    private float printSize;
+    private float printBaseline;
+
+    private long startNs;      // vsync timestamp of the first frame
+    private long frameNs;      // vsync timestamp of the latest frame
     private boolean finished;
     private boolean running;
-    private LinearGradient curtainGradL;
-    private LinearGradient curtainGradR;
-    private int gradW = -1, gradH = -1;
+
+    // One reused callback for the whole animation (no per-frame
+    // or per-start allocation), clocked by the Choreographer
+    // frame timestamp so drawing matches the display vsync.
+    private final Choreographer.FrameCallback frameCallback =
+            new Choreographer.FrameCallback() {
+                @Override public void doFrame(long frameTimeNs) {
+                    if (finished) return;
+                    if (startNs == 0L) startNs = frameTimeNs;
+                    frameNs = frameTimeNs;
+                    invalidate();
+                    if (elapsedMs() >= DURATION_MS) {
+                        finish();
+                    } else {
+                        Choreographer.getInstance()
+                                .postFrameCallback(this);
+                    }
+                }
+            };
 
     public SplashView(Context c, Runnable onDone) {
         super(c);
         this.onDone = onDone;
         setClickable(true);
+        density = getResources().getDisplayMetrics().density;
+        // Pre-decode everything the animation needs up front, so
+        // no decode / font load can hitch a mid-animation frame.
+        displayFont = Fonts.display(c);
         nylonBmp = load(c, R.drawable.nylon_pet_idle);
         waveBmp = load(c, R.drawable.nylon_pet_wave);
+        makeSticks();
+        textPaint.setTypeface(displayFont);
+        textPaint.setTextAlign(Paint.Align.CENTER);
     }
 
     private static Bitmap load(Context c, int res) {
@@ -90,30 +147,84 @@ public final class SplashView extends View {
         }
     }
 
+    /** Deterministic scatter of little sticks / sparkles. */
+    private void makeSticks() {
+        Random r = new Random(20261224L);
+        int i = 0;
+        for (int n = 0; n < STICK_COUNT; n++, i += 4) {
+            float fx = 0.04f + r.nextFloat() * 0.92f;
+            float fy = 0.03f + r.nextFloat() * 0.94f;
+            // Keep the NYLON print band clear so the wordmark
+            // stays clean; sticks live above and below it.
+            if (fy > 0.34f && fy < 0.54f && fx > 0.16f && fx < 0.84f) {
+                fy = fy < 0.44f ? 0.26f + r.nextFloat() * 0.06f
+                        : 0.58f + r.nextFloat() * 0.06f;
+            }
+            stickSpec[i] = fx;
+            stickSpec[i + 1] = fy;
+            stickSpec[i + 2] = r.nextFloat() * (float) Math.PI;
+            stickSpec[i + 3] = 4.5f + r.nextFloat() * 5.5f; // half-len dp
+        }
+        for (int n = 0; n < SPARKLE_COUNT; n++) {
+            float fx = 0.08f + r.nextFloat() * 0.84f;
+            float fy = r.nextBoolean()
+                    ? 0.06f + r.nextFloat() * 0.22f
+                    : 0.62f + r.nextFloat() * 0.32f;
+            float ang = r.nextFloat() * (float) Math.PI;
+            float half = 5f + r.nextFloat() * 3f;
+            // Two crossing segments per sparkle.
+            stickSpec[i] = fx;
+            stickSpec[i + 1] = fy;
+            stickSpec[i + 2] = ang;
+            stickSpec[i + 3] = half;
+            i += 4;
+            stickSpec[i] = fx;
+            stickSpec[i + 1] = fy;
+            stickSpec[i + 2] = ang + (float) Math.PI / 2f;
+            stickSpec[i + 3] = half * 0.72f;
+            i += 4;
+        }
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        if (w == 0 || h == 0) return;
+        // Scale the stick decoration once per size, not per frame.
+        for (int i = 0; i < SEG_COUNT * 4; i += 4) {
+            float cx = stickSpec[i] * w;
+            float cy = stickSpec[i + 1] * h;
+            float dx = (float) Math.cos(stickSpec[i + 2])
+                    * stickSpec[i + 3] * density;
+            float dy = (float) Math.sin(stickSpec[i + 2])
+                    * stickSpec[i + 3] * density;
+            stickSegs[i] = cx - dx;
+            stickSegs[i + 1] = cy - dy;
+            stickSegs[i + 2] = cx + dx;
+            stickSegs[i + 3] = cy + dy;
+        }
+        // Batch buffers sized for the tallest possible seam.
+        int maxTeeth = (int) (h / dp(10f)) + 3;
+        teethEven = new float[maxTeeth * 4];
+        teethOdd = new float[maxTeeth * 4];
+        stitchSegs = new float[((int) (h / dp(11f)) + 3) * 4];
+        printSize = Math.min(w, h) * 0.155f;
+        printBaseline = h * 0.44f;
+    }
+
     public void start() {
         if (running) return;
         running = true;
-        startNs = System.nanoTime();
-        Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
-            @Override public void doFrame(long frameTimeNs) {
-                if (finished) return;
-                invalidate();
-                if (elapsedMs() >= DURATION_MS) {
-                    finish();
-                } else {
-                    Choreographer.getInstance().postFrameCallback(this);
-                }
-            }
-        });
+        Choreographer.getInstance().postFrameCallback(frameCallback);
     }
 
     private long elapsedMs() {
-        return (System.nanoTime() - startNs) / 1_000_000L;
+        return startNs == 0L ? 0L : (frameNs - startNs) / 1_000_000L;
     }
 
     private void finish() {
         if (finished) return;
         finished = true;
+        Choreographer.getInstance().removeFrameCallback(frameCallback);
         if (onDone != null) onDone.run();
     }
 
@@ -127,20 +238,27 @@ public final class SplashView extends View {
 
     @Override protected void onDetachedFromWindow() {
         finished = true;
+        Choreographer.getInstance().removeFrameCallback(frameCallback);
         super.onDetachedFromWindow();
     }
 
     private float dp(float v) {
-        return v * getResources().getDisplayMetrics().density;
+        return v * density;
     }
 
     private static float clamp01(float v) {
         return v < 0f ? 0f : v > 1f ? 1f : v;
     }
 
-    private static float easeInOut(float t) {
-        t = clamp01(t);
-        return t * t * (3f - 2f * t);
+    /**
+     * Smoothstep blended with a linear term: eased at both ends
+     * but the velocity never reaches zero inside the phase, so
+     * the pull / sweep never visibly stalls mid-animation.
+     */
+    private static float flowCurve(float u, float linearShare) {
+        u = clamp01(u);
+        float smooth = u * u * (3f - 2f * u);
+        return linearShare * u + (1f - linearShare) * smooth;
     }
 
     private static float easeOutCubic(float t) {
@@ -171,7 +289,7 @@ public final class SplashView extends View {
         float outerX = left ? -w * 0.06f : w * 1.06f;
         path.reset();
         path.moveTo(outerX, -h * 0.04f);
-        int steps = 28;
+        int steps = 20;
         for (int i = 0; i <= steps; i++) {
             float y = h * i / steps;
             path.lineTo(edgeX(left, cx, y, pullY, gapTop), y);
@@ -180,52 +298,59 @@ public final class SplashView extends View {
         path.close();
     }
 
-    /** Zipper teeth along one side of the opening / closed seam. */
+    /**
+     * Zipper teeth along one side, batched: each tooth is a short
+     * thick round-capped segment (a pill), even/odd teeth in two
+     * drawLines calls. No per-tooth save/rotate/alloc.
+     */
     private void drawTeeth(Canvas canvas, boolean left, float cx,
                            float h, float pullY, float gapTop) {
         float dir = left ? -1f : 1f;
-        float toothW = dp(7f), toothH = dp(4.6f), pitch = dp(9.5f);
-        // Teeth on the parted edges above the slider, tilted
-        // with the edge; interleaved teeth on the closed seam.
-        for (float y = dp(4f); y < h; y += pitch) {
+        float pitch = dp(10f);
+        int even = 0, odd = 0, index = 0;
+        for (float y = dp(4f); y < h; y += pitch, index++) {
             float ex = edgeX(left, cx, y, pullY, gapTop);
             boolean open = y < pullY - dp(6f);
             // Closed seam: left/right teeth interlock, so offset
             // the two sides by half a pitch.
             float yy = open ? y : y + (left ? 0f : pitch * 0.5f);
-            float tilt = 0f;
-            if (open) {
-                float ex2 = edgeX(left, cx, y + pitch, pullY, gapTop);
-                tilt = (float) Math.toDegrees(
-                        Math.atan2(ex2 - ex, pitch)) * 0.8f;
-            }
-            canvas.save();
-            canvas.translate(ex, yy);
-            canvas.rotate(tilt);
-            paint.setColor(((int) (y / pitch) % 2 == 0) ? TEETH : TEETH_DARK);
-            rect.set(dir > 0 ? -dp(1.5f) : -toothW + dp(1.5f),
-                    -toothH / 2f,
-                    dir > 0 ? toothW - dp(1.5f) : dp(1.5f),
-                    toothH / 2f);
-            canvas.drawRoundRect(rect, dp(1.8f), dp(1.8f), paint);
-            canvas.restore();
+            float toothCx = ex + dir * dp(2f);
+            float[] buf = (index % 2 == 0) ? teethEven : teethOdd;
+            int at = (index % 2 == 0) ? even : odd;
+            if (at + 4 > buf.length) break;
+            buf[at] = toothCx - dp(1.3f);
+            buf[at + 1] = yy;
+            buf[at + 2] = toothCx + dp(1.3f);
+            buf[at + 3] = yy;
+            if (index % 2 == 0) even += 4; else odd += 4;
         }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(dp(4.6f));
+        paint.setColor(TEETH);
+        canvas.drawLines(teethEven, 0, even, paint);
+        paint.setColor(TEETH_DARK);
+        canvas.drawLines(teethOdd, 0, odd, paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     /** The slider body + pull tab Nylon is hauling on. */
     private void drawSlider(Canvas canvas, float cx, float pullY,
-                            float wobbleDeg) {
+                            float wobbleDeg, int alpha) {
         canvas.save();
         canvas.translate(cx, pullY);
         canvas.rotate(wobbleDeg);
         // Slider body: rounded trapezoid, metal with a dark throat.
         paint.setColor(METAL);
+        paint.setAlpha(alpha);
         rect.set(-dp(11f), -dp(13f), dp(11f), dp(10f));
         canvas.drawRoundRect(rect, dp(5f), dp(5f), paint);
         paint.setColor(METAL_DARK);
+        paint.setAlpha(alpha);
         rect.set(-dp(6.5f), -dp(9f), dp(6.5f), dp(4f));
         canvas.drawRoundRect(rect, dp(3f), dp(3f), paint);
-        paint.setColor(Color.argb(160, 255, 255, 255));
+        paint.setColor(HIGHLIGHT);
+        paint.setAlpha(alpha * 160 / 255);
         rect.set(-dp(9f), -dp(12f), dp(9f), -dp(8.5f));
         canvas.drawRoundRect(rect, dp(2f), dp(2f), paint);
         // Bridge + pull tab hanging below, swinging a little.
@@ -233,15 +358,19 @@ public final class SplashView extends View {
         paint.setStrokeWidth(dp(3.4f));
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setColor(METAL_DARK);
+        paint.setAlpha(alpha);
         canvas.drawLine(0f, dp(8f), 0f, dp(16f), paint);
         paint.setColor(METAL);
+        paint.setAlpha(alpha);
         rect.set(-dp(7.5f), dp(15f), dp(7.5f), dp(38f));
         canvas.drawRoundRect(rect, dp(7f), dp(7f), paint);
         paint.setStrokeWidth(dp(2.4f));
         paint.setColor(METAL_DARK);
+        paint.setAlpha(alpha);
         rect.set(-dp(3.6f), dp(21f), dp(3.6f), dp(32f));
         canvas.drawRoundRect(rect, dp(3.6f), dp(3.6f), paint);
         paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(255);
         canvas.restore();
     }
 
@@ -249,40 +378,21 @@ public final class SplashView extends View {
         int w = getWidth(), h = getHeight();
         if (w == 0 || h == 0) return;
         float t = elapsedMs() / 1000f;
-        Context c = getContext();
         float cx = w / 2f;
         float unit = Math.min(w, h);
 
-        if (gradW != w || gradH != h) {
-            gradW = w;
-            gradH = h;
-            curtainGradL = new LinearGradient(0f, 0f, cx, 0f,
-                    new int[]{CURTAIN_DARK, CURTAIN, CURTAIN_BACK},
-                    new float[]{0f, 0.72f, 1f}, Shader.TileMode.CLAMP);
-            curtainGradR = new LinearGradient(cx, 0f, w, 0f,
-                    new int[]{CURTAIN_BACK, CURTAIN, CURTAIN_DARK},
-                    new float[]{0f, 0.28f, 1f}, Shader.TileMode.CLAMP);
-        }
-
-        // Zipper progress: Nylon grips (anticipation dip), then
-        // hauls the pull from near the top to near the bottom
-        // with a slight ease at both ends and a working rhythm.
-        float zip = easeInOut((t - ZIP_START) / (ZIP_END - ZIP_START));
+        // Zipper progress: one continuous pull from the first
+        // frame to the bottom, velocity never zero mid-phase.
+        float zip = flowCurve(t / ZIP_END, 0.38f);
         float pullTop = h * 0.10f;
         float pullBottom = h * 0.90f;
         float pullY = pullTop + (pullBottom - pullTop) * zip;
         // Wedge gap at the top grows as more zipper opens; the
-        // final sweep then carries the halves off-screen.
+        // sweep (overlapping the pull's tail) then carries the
+        // halves off-screen.
         float gapTop = w * 0.30f * easeOutCubic(zip * 1.15f);
-        float sweep = easeInOut((t - ZIP_END) / (SWEEP_END - ZIP_END));
-
-        // NYLON print geometry (split with the curtain).
-        textPaint.setTypeface(Fonts.display(c));
-        textPaint.setTextAlign(Paint.Align.CENTER);
-        float printSize = unit * 0.155f;
-        textPaint.setTextSize(printSize);
-        textPaint.getTextBounds("NYLON", 0, 5, textBounds);
-        float printBaseline = h * 0.44f;
+        float sweep = flowCurve((t - SWEEP_START)
+                / (SWEEP_END - SWEEP_START), 0.30f);
         float wordAlpha = 1f - clamp01(sweep * 1.6f);
 
         for (int side = 0; side < 2; side++) {
@@ -295,53 +405,26 @@ public final class SplashView extends View {
                 canvas.rotate(dir * sweep * 6f, left ? 0f : w, h * 0.5f);
             }
 
-            // Curtain half.
+            // Curtain half: one flat solid colour, and the same
+            // path reused as the clip (built once per half).
             curtainPath(left, cx, w, h, pullY, gapTop);
-            paint.setShader(left ? curtainGradL : curtainGradR);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(CURTAIN);
+            paint.setAlpha(255);
             canvas.drawPath(path, paint);
-            paint.setShader(null);
 
             canvas.save();
-            curtainPath(left, cx, w, h, pullY, gapTop);
             canvas.clipPath(path);
 
-            // Soft vertical fabric folds.
-            paint.setColor(Color.argb(26, 255, 255, 255));
-            float foldW = w * 0.055f;
-            for (float fx = foldW; fx < w; fx += foldW * 2f) {
-                rect.set(fx, 0f, fx + foldW * 0.55f, h);
-                canvas.drawRect(rect, paint);
-            }
-            paint.setColor(Color.argb(30, 0, 0, 0));
-            for (float fx = foldW * 1.55f; fx < w; fx += foldW * 2f) {
-                rect.set(fx, 0f, fx + foldW * 0.4f, h);
-                canvas.drawRect(rect, paint);
-            }
-
-            // Peeled-back lining strip along the opening edge.
-            if (gapTop > dp(4f)) {
-                path.reset();
-                int steps = 28;
-                for (int i = 0; i <= steps; i++) {
-                    float y = h * i / steps;
-                    float ex = edgeX(left, cx, y, pullY, gapTop);
-                    if (i == 0) path.moveTo(ex, y);
-                    else path.lineTo(ex, y);
-                }
-                for (int i = steps; i >= 0; i--) {
-                    float y = h * i / steps;
-                    float ex = edgeX(left, cx, y, pullY, gapTop);
-                    float openF = y < pullY
-                            ? clamp01(1f - y / Math.max(1f, pullY)) : 0f;
-                    path.lineTo(ex + dir * dp(26f) * openF, y);
-                }
-                path.close();
-                paint.setColor(Color.argb(120,
-                        Color.red(CURTAIN_BACK),
-                        Color.green(CURTAIN_BACK),
-                        Color.blue(CURTAIN_BACK)));
-                canvas.drawPath(path, paint);
-            }
+            // Small-stick decoration, clipped to this half so it
+            // splits and sweeps away with the curtain.
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(dp(2.2f));
+            paint.setColor(STICK);
+            canvas.drawLines(stickSegs, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setAlpha(255);
 
             // Zipper tape + stitching beside the seam (closed part).
             paint.setColor(TAPE);
@@ -349,14 +432,22 @@ public final class SplashView extends View {
             rect.set(left ? cx - tapeW : cx, pullY - dp(8f),
                     left ? cx : cx + tapeW, h);
             canvas.drawRect(rect, paint);
+            float stitchX = cx + dir * dp(11f);
+            int stitches = 0;
+            for (float y = pullY + dp(2f); y < h; y += dp(11f)) {
+                if (stitches + 4 > stitchSegs.length) break;
+                stitchSegs[stitches] = stitchX;
+                stitchSegs[stitches + 1] = y;
+                stitchSegs[stitches + 2] = stitchX;
+                stitchSegs[stitches + 3] = y + dp(6f);
+                stitches += 4;
+            }
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dp(1.6f));
             paint.setColor(STITCH);
-            float stitchX = cx + dir * dp(11f);
-            for (float y = pullY + dp(2f); y < h; y += dp(11f)) {
-                canvas.drawLine(stitchX, y, stitchX, y + dp(6f), paint);
-            }
+            canvas.drawLines(stitchSegs, 0, stitches, paint);
             paint.setStyle(Paint.Style.FILL);
+            paint.setAlpha(255);
 
             // Printed brand, clipped to this half so it splits
             // open with the curtain.
@@ -365,6 +456,8 @@ public final class SplashView extends View {
             textPaint.setAlpha(Math.round(255 * wordAlpha));
             canvas.drawText("NYLON", cx, printBaseline, textPaint);
             textPaint.setTextSize(dp(29f));
+            textPaint.setColor(SUBTITLE);
+            textPaint.setAlpha(Math.round(200 * wordAlpha));
             canvas.drawText("N y l o n   E a s e", cx,
                     printBaseline + dp(56f), textPaint);
             textPaint.setAlpha(255);
@@ -375,45 +468,37 @@ public final class SplashView extends View {
             canvas.restore();
         }
 
-        // Slider + pull tab (above both halves).
+        // Slider + pull tab (above both halves), fading as the
+        // halves sweep off.
         float wobble = zip > 0f && zip < 1f
                 ? 5f * (float) Math.sin(t * 11f) : 0f;
         if (sweep < 0.55f) {
-            paint.setAlpha(Math.round(255 * (1f - clamp01(sweep * 2f))));
-            drawSlider(canvas, cx, pullY, wobble);
-            paint.setAlpha(255);
+            drawSlider(canvas, cx, pullY, wobble,
+                    Math.round(255 * (1f - clamp01(sweep * 2f))));
         }
 
-        // Nylon: grips the pull, hauls it down with a working
-        // bob + lean, then hops aside waving as the curtain
-        // sweeps away.
-        Bitmap bmp = sweep > 0.25f && waveBmp != null ? waveBmp : nylonBmp;
+        // Nylon: grips the pull and hauls it down with a working
+        // bob + lean; as the sweep overlaps in, the same base
+        // position gains the hop-aside offset, so the hand-over
+        // is continuous (no pose/position jump, no stall).
+        Bitmap bmp = sweep > 0.15f && waveBmp != null ? waveBmp : nylonBmp;
         if (bmp != null) {
             float petH = Math.min(dp(150f), unit * 0.34f);
             float aspect = bmp.getWidth() / (float) bmp.getHeight();
             float petW = petH * aspect;
-            float petCx, petCy, rot, alpha = 1f;
-            if (sweep <= 0f) {
-                // Anticipation dip while gripping, then the haul:
-                // body hangs right of the pull, paw on the tab,
-                // bobbing with each tug.
-                float grab = clamp01(t / GRAB_END);
-                float dip = (float) Math.sin(grab * Math.PI) * dp(7f);
-                float tug = zip > 0f && zip < 1f
-                        ? (float) Math.sin(t * 11f) : 0f;
-                petCx = cx + petW * 0.34f;
-                petCy = pullY + dp(26f) + petH * 0.30f + dip
-                        + tug * dp(3.5f);
-                rot = -7f + tug * 3.5f + zip * 4f;
-            } else {
-                // Hop aside to the right, wave, fade out.
-                float hop = (float) Math.sin(clamp01(sweep) * Math.PI);
-                petCx = cx + petW * 0.34f + sweep * w * 0.34f;
-                petCy = pullY + dp(26f) + petH * 0.30f
-                        - hop * dp(46f) - sweep * h * 0.06f;
-                rot = 6f * (float) Math.sin(t * 9f) * (1f - sweep);
-                alpha = 1f - clamp01((sweep - 0.55f) / 0.45f);
-            }
+            float grab = clamp01(t / GRAB_END);
+            float dip = (float) Math.sin(grab * Math.PI) * dp(7f)
+                    * (1f - sweep);
+            float tug = zip > 0f && zip < 1f
+                    ? (float) Math.sin(t * 11f) * (1f - sweep) : 0f;
+            float hop = (float) Math.sin(clamp01(sweep) * Math.PI);
+            float petCx = cx + petW * 0.34f + sweep * w * 0.34f;
+            float petCy = pullY + dp(26f) + petH * 0.30f + dip
+                    + tug * dp(3.5f)
+                    - hop * dp(46f) - sweep * h * 0.06f;
+            float rot = (-7f + tug * 3.5f + zip * 4f) * (1f - sweep)
+                    + 6f * (float) Math.sin(t * 9f) * sweep * (1f - sweep);
+            float alpha = 1f - clamp01((sweep - 0.55f) / 0.45f);
             canvas.save();
             canvas.translate(petCx, petCy);
             canvas.rotate(rot);

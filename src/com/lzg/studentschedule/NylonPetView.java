@@ -21,9 +21,8 @@ import java.util.Random;
  * Scenes rotate at a calm pace: patrol walk, pause poses (stretch /
  * wave / think / milk tea / book pile), study break (laptop coding
  * or homework) after 5s without a tap, and now and then a little
- * theatre piece — Nylon rides a bicycle across the runway, or
- * pushes a curling stone that slides over and knocks the other
- * stone away. Tap Nylon and it stops to bounce with a speech
+ * theatre piece — Nylon rides a bicycle across the runway.
+ * Tap Nylon and it stops to bounce with a speech
  * bubble (sometimes cheering, sometimes on fire).
  *
  * v0.9 anti-twitch rework (user: "尼龙在抽搐，状态更新太频繁"):
@@ -31,8 +30,10 @@ import java.util.Random;
  * seconds apart (never per-frame random), and position / rotation /
  * scale / size are all smoothed with frame-rate independent lerp,
  * so nothing jumps. The footprint ovals that followed the pet
- * (read as "three shadow circles") are gone; only a faint dashed
- * ground line remains.
+ * (read as "three shadow circles") are gone; the stage is the
+ * page's plain light purple with a scatter of faint small
+ * sticks (v0.14, matching the splash curtain) and a faint
+ * dashed ground line.
  *
  * State is static so the pet keeps its place/mood across page
  * rebuilds. The frame loop runs only while attached + visible and
@@ -47,15 +48,14 @@ public final class NylonPetView extends View {
     };
     private static final int MODE_WALK = 0, MODE_PAUSE = 1,
             MODE_ACTIVITY = 2, MODE_HAPPY = 3, MODE_BIKE = 4,
-            MODE_CURLING = 5, MODE_RUN = 6, MODE_GREET = 7;
-    // v0.10 deterministic scene rotation (user never saw the bike /
-    // curling when scenes were purely random and the study break
-    // kept pre-empting them): greeting -> bicycle -> curling ->
-    // patrol walk -> pause pose -> repeat. Every scene is
-    // guaranteed to appear. Tapping pauses the rotation into a
-    // study / coding break, then the rotation resumes.
+            MODE_RUN = 6, MODE_GREET = 7;
+    // Deterministic scene rotation (v0.10, trimmed v0.14):
+    // greeting -> bicycle -> patrol walk -> pause pose
+    // -> repeat. Every scene is guaranteed to appear. Tapping
+    // pauses the rotation into a study / coding break, then the
+    // rotation resumes where it left off.
     private static final int[] SCENES = {
-            MODE_GREET, MODE_BIKE, MODE_CURLING, MODE_WALK, MODE_PAUSE};
+            MODE_GREET, MODE_BIKE, MODE_WALK, MODE_PAUSE};
     private static int sceneIdx = 0;
     private static final Random RANDOM = new Random();
     private static final String[] GLYPHS_CODE = {"</>", "{ }", ";", "01"};
@@ -70,7 +70,6 @@ public final class NylonPetView extends View {
             case MODE_ACTIVITY: return 7000;
             case MODE_HAPPY: return 1400;
             case MODE_BIKE: return 5000;
-            case MODE_CURLING: return 6000;
             case MODE_RUN: return 3000;
             case MODE_GREET: return 3200;
             default: return 3000;
@@ -96,22 +95,6 @@ public final class NylonPetView extends View {
     private static float dispFrac = posFrac;
     private static float dispRot, dispScaleX = 1f, dispScaleY = 1f;
     private static float dispDw = -1, dispDh = -1, dispBob;
-    // Curling theatre physics (fractions of the runway).
-    private static float stoneFrac, stoneVel, targetFrac, targetVel;
-    private static boolean stoneHit;
-    // v0.13: a stone whose speed falls to the static-friction
-    // threshold is locked stopped (velocity exactly 0, rotation
-    // frozen) — it can never creep or restart on its own.
-    private static boolean stoneStopped = true, targetStopped = true;
-    private static long curlCheerAtMs;
-    // v0.11 curling rework: full little scene with phases —
-    // slide-in pushing, crouch/wind-up, release, spinning stone
-    // with ice trail, collision (target spins away, chips fly,
-    // haptic tick), cheer. Times are ms since scene start.
-    private static long curlStartMs, curlHitMs;
-    private static float stoneRot, targetRot, stoneDeflect;
-    private static boolean curlReleased;
-    private static float curlRingFrac = 0.80f;
     // v0.12: each scene spawns at a random spot on the runway
     // (user: not always starting from the left) with a little
     // pop-in so the appearance reads as intentional, not a jump.
@@ -123,7 +106,7 @@ public final class NylonPetView extends View {
     private final RectF rect = new RectF();
     private final Path path = new Path();
     private Bitmap idleBmp, happyBmp, laptopBmp, homeworkBmp, fireBmp;
-    private Bitmap bikeBmp, curlingBmp, cheerBmp, stretchBmp, booksBmp;
+    private Bitmap bikeBmp, cheerBmp, stretchBmp, booksBmp;
     private Bitmap thinkBmp, waveBmp, runBmp, milkteaBmp;
     private float petCx = -1, petCy = -1, petHalf = 1;
     private boolean running;
@@ -142,18 +125,28 @@ public final class NylonPetView extends View {
             };
     private final DashPathEffect groundDash = new DashPathEffect(
             new float[]{18f, 18f}, 8f);
+    private final Paint.FontMetrics fontMetrics =
+            new Paint.FontMetrics();
+    // Small-stick stage decoration (v0.14): faint sticks +
+    // sparkles scattered on the plain light-purple ground,
+    // matching the splash curtain. Geometry is scaled once in
+    // onSizeChanged and batched into one drawLines per frame —
+    // no per-frame allocation.
+    private static final int STICK_COUNT = 20;
+    private static final int SPARKLE_COUNT = 4;
+    private static final int SEG_COUNT = STICK_COUNT + SPARKLE_COUNT * 2;
+    private final float[] stickSegs = new float[SEG_COUNT * 4];
 
     public NylonPetView(Context c) {
         super(c);
         setClickable(true);
-        setContentDescription("尼龙桌宠，在顶部走动、骑车、打冰壶，点一点有反应");
+        setContentDescription("尼龙桌宠，在顶部走动、骑车，点一点有反应");
         idleBmp = load(R.drawable.nylon_pet_idle);
         happyBmp = load(R.drawable.nylon_pet_happy);
         laptopBmp = load(R.drawable.nylon_pet_laptop);
         homeworkBmp = load(R.drawable.nylon_pet_homework);
         fireBmp = load(R.drawable.nylon_pet_fire);
         bikeBmp = load(R.drawable.nylon_pet_bike);
-        curlingBmp = load(R.drawable.nylon_pet_curling);
         cheerBmp = load(R.drawable.nylon_pet_cheer);
         stretchBmp = load(R.drawable.nylon_pet_stretch);
         booksBmp = load(R.drawable.nylon_pet_books);
@@ -168,7 +161,7 @@ public final class NylonPetView extends View {
     }
 
     // Decoded once per process and shared by every pet instance:
-    // page rebuilds used to re-decode 14 PNGs on every tab switch.
+        // page rebuilds used to re-decode every PNG on each tab switch.
     private static final java.util.Map<Integer, Bitmap> BMP_CACHE =
             new java.util.HashMap<Integer, Bitmap>();
 
@@ -197,6 +190,38 @@ public final class NylonPetView extends View {
 
     private float dp(float v) {
         return v * getResources().getDisplayMetrics().density;
+    }
+
+    /** Scatter the faint stick decoration for this stage size. */
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        if (w == 0 || h == 0) return;
+        Random r = new Random(20261224L);
+        int i = 0;
+        for (int n = 0; n < STICK_COUNT; n++, i += 4) {
+            float cx = (0.03f + r.nextFloat() * 0.94f) * w;
+            float cy = (0.08f + r.nextFloat() * 0.84f) * h;
+            float ang = r.nextFloat() * (float) Math.PI;
+            float half = dp(3.5f + r.nextFloat() * 4.5f);
+            stickSegs[i] = cx - (float) Math.cos(ang) * half;
+            stickSegs[i + 1] = cy - (float) Math.sin(ang) * half;
+            stickSegs[i + 2] = cx + (float) Math.cos(ang) * half;
+            stickSegs[i + 3] = cy + (float) Math.sin(ang) * half;
+        }
+        for (int n = 0; n < SPARKLE_COUNT; n++) {
+            float cx = (0.06f + r.nextFloat() * 0.88f) * w;
+            float cy = (0.10f + r.nextFloat() * 0.55f) * h;
+            float ang = r.nextFloat() * (float) Math.PI;
+            float half = dp(4f + r.nextFloat() * 2.5f);
+            for (int k = 0; k < 2; k++, i += 4) {
+                float a = ang + k * (float) Math.PI / 2f;
+                float len = k == 0 ? half : half * 0.72f;
+                stickSegs[i] = cx - (float) Math.cos(a) * len;
+                stickSegs[i + 1] = cy - (float) Math.sin(a) * len;
+                stickSegs[i + 2] = cx + (float) Math.cos(a) * len;
+                stickSegs[i + 3] = cy + (float) Math.sin(a) * len;
+            }
+        }
     }
 
     @Override protected void onAttachedToWindow() {
@@ -300,29 +325,6 @@ public final class NylonPetView extends View {
                 bubble = "骑车去上课！";
                 bubbleUntilMs = now + 1800;
                 break;
-            case MODE_CURLING:
-                dir = 1;
-                posFrac = randomFrac(0.0f, 0.06f);
-                dispFrac = posFrac;
-                stoneFrac = posFrac + 0.24f;
-                stoneVel = 0f;
-                targetFrac = randomFrac(0.74f, 0.86f);
-                curlRingFrac = targetFrac;
-                targetVel = 0f;
-                stoneHit = false;
-                stoneStopped = true;
-                targetStopped = true;
-                curlCheerAtMs = 0;
-                curlStartMs = now;
-                curlHitMs = 0;
-                stoneRot = 0f;
-                targetRot = 0f;
-                stoneDeflect = 0f;
-                curlReleased = false;
-                enterMode(m, now, 8200);
-                bubble = "看我的冰壶！";
-                bubbleUntilMs = now + 1800;
-                break;
             case MODE_PAUSE:
                 pausePose = RANDOM.nextInt(5);
                 posFrac = randomFrac(0.08f, 0.92f);
@@ -351,8 +353,8 @@ public final class NylonPetView extends View {
         if (travelPx <= 1) return dt;
 
         // Scene finished -> next in the deterministic rotation.
-        // ACTIVITY (tap break) resumes the rotation afterwards;
-        // HAPPY is only the brief curling cheer.
+        // ACTIVITY (tap break) and HAPPY resume the rotation
+        // afterwards.
         if (now >= modeUntilMs && dwellOk(now)) {
             if (mode == MODE_ACTIVITY || mode == MODE_HAPPY) {
                 enterScene(sceneIdx + 1, now);
@@ -378,147 +380,12 @@ public final class NylonPetView extends View {
                     if (dwellOk(now)) enterScene(sceneIdx + 1, now);
                 }
                 break;
-            case MODE_CURLING: {
-                // Phases: 0-1.15s slide in pushing the stone,
-                // 1.15-1.75s crouch / wind-up, release at 1.75s,
-                // stone spins down the ice, collision, cheer.
-                float e = (now - curlStartMs) / 1000f;
-                if (e < 1.15f) {
-                    float p = e / 1.15f;
-                    float ease = 1f - (1f - p) * (1f - p);
-                    posFrac = 0.13f * ease;
-                    stoneFrac = posFrac + 0.24f;
-                } else if (e < 1.75f) {
-                    posFrac = 0.13f;
-                    stoneFrac = 0.37f;
-                } else {
-                    if (!curlReleased) {
-                        curlReleased = true;
-                        // Launch speed sized to the actual gap so
-                        // the stone always arrives with a modest,
-                        // readable pace (never dies short, never
-                        // rockets in): v^2 = va^2 + 2*a*d.
-                        float gap = Math.max(0.05f,
-                                (targetFrac - STONE_GAP) - stoneFrac);
-                        float va = 0.17f;
-                        stoneVel = (float) Math.sqrt(va * va
-                                + 2f * STONE_FRICTION * gap);
-                        stoneStopped = false;
-                    }
-                    // Nylon glides a little after the release,
-                    // then stops to watch.
-                    posFrac = Math.min(0.21f, posFrac + 0.055f * dt);
-                    stepCurlingPhysics(now, dt);
-                }
-                break;
-            }
             default:
                 break;
         }
         return dt;
     }
 
-
-    // Curling physics constants (fractions of the runway / second).
-    private static final float STONE_GAP = 0.052f;      // centre distance at contact
-    private static final float STONE_FRICTION = 0.055f; // own stone decel
-    private static final float TARGET_FRICTION = 0.115f;
-    private static final float STOP_EPS = 0.015f;       // static-friction threshold
-    private static final float TARGET_MAX = 0.965f;
-
-    /**
-     * v0.13 physics, done strictly. The old code clamped the
-     * target stone's position at the rink edge but left its
-     * velocity decaying and its handle rotating, and the own
-     * stone's vertical deflect offset kept settling after it
-     * had stopped horizontally — so a stone could look stopped
-     * and then "move again". Now: friction integrates exactly
-     * (a stone that would cross zero speed inside a step travels
-     * only its true stopping distance v^2/2a and locks stopped
-     * with velocity exactly 0), rotation is driven by actual
-     * displacement (frozen when stopped), hitting the edge
-     * zeroes velocity, and the collision is an equal-mass
-     * restitution exchange that only fires while approaching.
-     * Sub-stepped so a long frame cannot tunnel through contact.
-     */
-    private void stepCurlingPhysics(long now, float dt) {
-        float remaining = dt;
-        while (remaining > 0f) {
-            float h = Math.min(remaining, 1f / 240f);
-            remaining -= h;
-
-            // Own stone.
-            if (!stoneStopped && stoneVel > 0f) {
-                float dx;
-                if (stoneVel <= STONE_FRICTION * h + STOP_EPS) {
-                    dx = stoneVel * stoneVel / (2f * STONE_FRICTION);
-                    stoneVel = 0f;
-                    stoneStopped = true;
-                } else {
-                    float vNext = stoneVel - STONE_FRICTION * h;
-                    dx = (stoneVel + vNext) * 0.5f * h;
-                    stoneVel = vNext;
-                }
-                stoneFrac += dx;
-                stoneRot += dx * 620f; // rotation from displacement
-            }
-
-            // Collision: only while genuinely approaching.
-            if (!stoneHit && !stoneStopped
-                    && stoneFrac >= targetFrac - STONE_GAP
-                    && stoneVel > targetVel) {
-                stoneHit = true;
-                curlHitMs = now;
-                stoneFrac = targetFrac - STONE_GAP; // separate
-                float e = 0.82f; // restitution, equal masses
-                float v1 = stoneVel, v2 = targetVel;
-                stoneVel = ((1f - e) * v1 + (1f + e) * v2) * 0.5f;
-                targetVel = ((1f + e) * v1 + (1f - e) * v2) * 0.5f;
-                if (stoneVel <= STOP_EPS) {
-                    stoneVel = 0f;
-                    stoneStopped = true;
-                }
-                targetStopped = targetVel <= STOP_EPS;
-                if (targetStopped) targetVel = 0f;
-                stoneDeflect = 1f;
-                bubble = "撞到啦！";
-                bubbleUntilMs = now + 2100;
-                performHapticFeedback(
-                        android.view.HapticFeedbackConstants.LONG_PRESS);
-            }
-
-            // Target stone.
-            if (!targetStopped && targetVel > 0f) {
-                float dx;
-                if (targetVel <= TARGET_FRICTION * h + STOP_EPS) {
-                    dx = targetVel * targetVel / (2f * TARGET_FRICTION);
-                    targetVel = 0f;
-                    targetStopped = true;
-                } else {
-                    float vNext = targetVel - TARGET_FRICTION * h;
-                    dx = (targetVel + vNext) * 0.5f * h;
-                    targetVel = vNext;
-                }
-                targetFrac += dx;
-                targetRot += dx * 620f;
-                if (targetFrac >= TARGET_MAX) {
-                    // Edge of the runway: stop dead, no residual
-                    // velocity, no continued handle spin.
-                    targetFrac = TARGET_MAX;
-                    targetVel = 0f;
-                    targetStopped = true;
-                }
-            }
-        }
-        // Deflect is a brief visual kick only while the stone is
-        // still sliding; once stopped it is exactly zero so the
-        // stone cannot settle/move after coming to rest.
-        if (stoneStopped) {
-            stoneDeflect = 0f;
-        } else {
-            stoneDeflect = Math.max(0f, stoneDeflect - dt * 2.2f);
-        }
-    }
 
     private Bitmap currentBitmap() {
         switch (mode) {
@@ -532,14 +399,6 @@ public final class NylonPetView extends View {
                 return waveBmp;
             case MODE_BIKE:
                 return bikeBmp;
-            case MODE_CURLING:
-                // Cheer in place after the hit (same scene).
-                if (curlHitMs > 0
-                        && System.currentTimeMillis() - curlHitMs > 480
-                        && cheerBmp != null) {
-                    return cheerBmp;
-                }
-                return curlingBmp;
             case MODE_RUN:
                 return runBmp;
             case MODE_PAUSE:
@@ -591,91 +450,19 @@ public final class NylonPetView extends View {
         dw = dispDw;
         dh = dispDh;
 
-        // Faint dashed ground only — no footprints / shadow ovals.
-        // v0.13: not during curling either (the purple horizontal
-        // line under the rink was called out as ugly).
-        if (mode != MODE_CURLING) {
-            groundPaint.setColor(Theme.PURPLE_MID);
-            groundPaint.setAlpha(64);
-            groundPaint.setStrokeWidth(dp(2f));
-            groundPaint.setPathEffect(groundDash);
-            canvas.drawLine(dp(10), groundY, w - dp(10), groundY, groundPaint);
-            groundPaint.setPathEffect(null);
-        }
-
-        // Curling (v0.13, simplified per user): NO blue ice
-        // floor, NO purple lines — the scene sits directly on
-        // the page's light purple. Only the target house, the
-        // two stones, ice chips and the collision burst remain.
-        if (mode == MODE_CURLING) {
-            // The house: concentric target rings in perspective.
-            float ringCx = margin + curlRingFrac * travel;
-            float ringCy = groundY - dp(7);
-            int[] ringCols = {
-                    Color.argb(120, 91, 52, 143),
-                    Color.argb(170, 255, 255, 255),
-                    Color.argb(130, 196, 84, 130),
-                    Color.argb(180, 255, 255, 255)};
-            float[] ringRx = {dp(40), dp(30), dp(20), dp(10)};
-            for (int i = 0; i < ringCols.length; i++) {
-                paint.setColor(ringCols[i]);
-                paint.setAlpha(255);
-                rect.set(ringCx - ringRx[i],
-                        ringCy - ringRx[i] * 0.34f,
-                        ringCx + ringRx[i],
-                        ringCy + ringRx[i] * 0.34f);
-                canvas.drawOval(rect, paint);
-            }
-            paint.setColor(Color.argb(220, 91, 52, 143));
-            canvas.drawCircle(ringCx, ringCy, dp(3), paint);
-            groundPaint.setAlpha(255);
-
-            float stoneX = margin + stoneFrac * travel;
-            float stoneY = groundY - stoneDeflect * dp(7);
-            float targetX = margin + targetFrac * travel;
-            // Ice-chip trail behind the sliding stone.
-            if (curlReleased && !stoneStopped && stoneVel > 0.02f) {
-                for (int i = 1; i <= 7; i++) {
-                    float tx = stoneX - i * dp(9);
-                    float ty = stoneY - dp(1)
-                            + dp(2.4f) * (float) Math.sin(
-                                    i * 2.3f + t * 14f);
-                    paint.setColor(Color.argb(
-                            Math.round(170 * (1f - i / 8f)),
-                            196, 176, 235));
-                    canvas.drawCircle(tx, ty,
-                            dp(2.6f) * (1f - i / 10f), paint);
-                }
-            }
-            drawStone(canvas, targetX, groundY, targetRot,
-                    Color.rgb(168, 156, 196), Color.rgb(196, 84, 130));
-            drawStone(canvas, stoneX, stoneY, stoneRot,
-                    Theme.PURPLE_MID, Theme.PURPLE_DEEP);
-            // Collision burst: ice chips + spark stars.
-            if (curlHitMs > 0 && now - curlHitMs < 650) {
-                float p = (now - curlHitMs) / 650f;
-                float hx = (stoneX + targetX) / 2f;
-                float hy = groundY - dp(12);
-                for (int i = 0; i < 14; i++) {
-                    double ang = Math.PI * (0.08 + 0.84
-                            * ((i * 53 % 97) / 97f));
-                    float dist = dp(8) + p * dp(34)
-                            * (0.6f + (i * 31 % 40) / 60f);
-                    float px = hx + (float) Math.cos(ang) * dist
-                            * (i % 2 == 0 ? 1 : -0.7f);
-                    float py = hy - (float) Math.sin(ang) * dist
-                            + p * p * dp(16);
-                    int a = Math.round(235 * (1f - p));
-                    if (i % 3 == 0) {
-                        drawStar(canvas, px, py, dp(4.5f), a);
-                    } else {
-                        paint.setColor(Color.argb(a, 214, 196, 245));
-                        canvas.drawCircle(px, py, dp(2.2f), paint);
-                    }
-                }
-            }
-            paint.setAlpha(255);
-        }
+        // Plain light-purple stage + faint small sticks (v0.14,
+        // same decoration language as the splash curtain), then
+        // the faint dashed ground line. No shadow ovals.
+        groundPaint.setColor(Theme.PURPLE_MID);
+        groundPaint.setAlpha(42);
+        groundPaint.setStrokeWidth(dp(2f));
+        groundPaint.setPathEffect(null);
+        canvas.drawLines(stickSegs, groundPaint);
+        groundPaint.setAlpha(64);
+        groundPaint.setPathEffect(groundDash);
+        canvas.drawLine(dp(10), groundY, w - dp(10), groundY, groundPaint);
+        groundPaint.setPathEffect(null);
+        groundPaint.setAlpha(255);
 
         // Target motion per mode, then smoothed (no twitch).
         float bob = 0f, rotation = 0f, scaleX = 1f, scaleY = 1f;
@@ -712,45 +499,6 @@ public final class NylonPetView extends View {
                 scaleY = 1f + 0.02f * (float) Math.sin(stepPhase * 3.2f);
                 scaleX = 1f / scaleY;
                 break;
-            case MODE_CURLING: {
-                float e = (now - curlStartMs) / 1000f;
-                if (curlHitMs > 0 && now - curlHitMs > 480) {
-                    // Cheering hops.
-                    bob = -Math.abs((float) Math.sin(t * 6.5f))
-                            * dp(7f);
-                    rotation = 6f * (float) Math.sin(t * 6.5f);
-                    scaleY = breathe;
-                } else if (e < 1.15f) {
-                    // Sliding in: low glide, slight lean forward.
-                    bob = dp(1f) * (float) Math.sin(t * 9f);
-                    rotation = 3.5f;
-                    scaleY = 0.97f;
-                    scaleX = 1.02f;
-                } else if (e < 1.75f) {
-                    // Wind-up crouch, gathering strength.
-                    float p = (e - 1.15f) / 0.6f;
-                    float crouch = (float) Math.sin(
-                            Math.min(1f, p) * Math.PI * 0.5f);
-                    scaleY = 1f - 0.10f * crouch;
-                    scaleX = 1f + 0.07f * crouch;
-                    bob = dp(3f) * crouch;
-                    rotation = 4.5f * crouch;
-                } else if (e < 2.1f) {
-                    // Release lunge.
-                    float p = (e - 1.75f) / 0.35f;
-                    scaleY = 0.90f + 0.10f * p;
-                    scaleX = 1.07f - 0.07f * p;
-                    bob = dp(3f) * (1f - p) - dp(2f) * p;
-                    rotation = 4.5f * (1f - p);
-                } else {
-                    // Watching the stone, hopeful little bounce.
-                    bob = -Math.abs((float) Math.sin(t * 4.2f))
-                            * dp(2.2f);
-                    rotation = 2f * (float) Math.sin(t * 4.2f);
-                    scaleY = breathe;
-                }
-                break;
-            }
             case MODE_PAUSE: {
                 float p = Math.min(1f,
                         (now - modeEnteredMs) / 900f);
@@ -798,8 +546,7 @@ public final class NylonPetView extends View {
 
         // Side-view poses face the travel direction; front poses
         // never flip (flipping the winking idle read as twitching).
-        boolean sidePose = mode == MODE_BIKE || mode == MODE_RUN
-                || mode == MODE_CURLING;
+        boolean sidePose = mode == MODE_BIKE || mode == MODE_RUN;
         float face = sidePose ? dir : 1f;
 
         // Speed lines trailing the bicycle (drawn, not part of the
@@ -858,7 +605,7 @@ public final class NylonPetView extends View {
             textPaint.setAlpha(255);
         }
 
-        // Hearts / stars burst on tap (and the curling cheer).
+        // Hearts / stars burst on tap.
         if (mode == MODE_HAPPY
                 || (mode == MODE_ACTIVITY
                         && now - tapAnimStartMs < 900)) {
@@ -898,57 +645,12 @@ public final class NylonPetView extends View {
             paint.setAlpha(255);
             textPaint.setColor(Theme.PURPLE_DEEP);
             textPaint.setAlpha(Math.round(255 * appear));
-            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            textPaint.getFontMetrics(fontMetrics);
             canvas.drawText(bubble, bx + bw / 2f,
-                    by + bh / 2f - (fm.ascent + fm.descent) / 2f, textPaint);
+                    by + bh / 2f - (fontMetrics.ascent
+                            + fontMetrics.descent) / 2f, textPaint);
             textPaint.setAlpha(255);
         }
-    }
-
-    /** Curling stone: squat granite body in perspective, top
-     *  cap, and a handle that visibly rotates as it spins. */
-    private void drawStone(Canvas canvas, float cx, float groundY,
-                           float rotDeg, int body, int handle) {
-        float sw = dp(34), sh = dp(15);
-        // Soft ice shadow.
-        paint.setColor(Color.argb(46, 120, 92, 180));
-        rect.set(cx - sw / 2f, groundY - dp(4),
-                cx + sw / 2f, groundY + dp(2));
-        canvas.drawOval(rect, paint);
-        // Body with a lighter top band (granite sheen).
-        paint.setColor(body);
-        rect.set(cx - sw / 2f, groundY - sh, cx + sw / 2f, groundY);
-        canvas.drawRoundRect(rect, dp(7), dp(7), paint);
-        paint.setColor(Color.argb(120, 255, 255, 255));
-        rect.set(cx - sw / 2f + dp(2), groundY - sh + dp(1),
-                cx + sw / 2f - dp(2), groundY - sh + dp(5));
-        canvas.drawRoundRect(rect, dp(3), dp(3), paint);
-        // Ink outline, hand-drawn feel.
-        groundPaint.setColor(Color.argb(170, 58, 38, 96));
-        groundPaint.setAlpha(170);
-        groundPaint.setStrokeWidth(dp(1.6f));
-        rect.set(cx - sw / 2f, groundY - sh, cx + sw / 2f, groundY);
-        canvas.drawRoundRect(rect, dp(7), dp(7), groundPaint);
-        groundPaint.setAlpha(255);
-        // Top cap ellipse.
-        paint.setColor(Color.argb(235, 246, 243, 252));
-        rect.set(cx - sw * 0.34f, groundY - sh - dp(4),
-                cx + sw * 0.34f, groundY - sh + dp(3));
-        canvas.drawOval(rect, paint);
-        // Rotating handle: a little bar that swings around the
-        // cap centre so the spin reads clearly.
-        double a = Math.toRadians(rotDeg);
-        float hx = cx + (float) Math.cos(a) * dp(7);
-        float hy = groundY - sh - dp(2)
-                + (float) Math.sin(a) * dp(2.4f);
-        groundPaint.setColor(handle);
-        groundPaint.setStrokeWidth(dp(3.4f));
-        canvas.drawLine(cx, groundY - sh - dp(2), hx, hy, groundPaint);
-        paint.setColor(handle);
-        canvas.drawCircle(hx, hy, dp(3.2f), paint);
-        paint.setColor(Color.argb(200, 255, 255, 255));
-        canvas.drawCircle(hx - dp(1), hy - dp(1), dp(1.1f), paint);
-        paint.setAlpha(255);
     }
 
     private void drawHeart(Canvas canvas, float x, float y, float s, int alpha) {

@@ -34,6 +34,7 @@ public class FixtureTest {
             int[] px = img.getRGB(0, 0, w, h, null, 0, w);
             List<BlockDetector.Block> blocks = BlockDetector.detect(px, w, h);
             blocks = TimetableParser.splitStacked(blocks, lines);
+            blocks = TimetableParser.filterToGrid(blocks, lines, w, h);
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < blocks.size(); i++) {
                 BlockDetector.Block b = blocks.get(i);

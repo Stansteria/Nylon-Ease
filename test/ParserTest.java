@@ -200,6 +200,140 @@ public class ParserTest {
         check("fallback eng wd/time", e4 != null && e4.weekday == 3
                 && e4.startMin == 600);
 
+        // --- Full-screen SIS screenshot geometry (synthetic miniature):
+        // weekday header row, a highlighted sidebar block left of the
+        // Monday column, a browser-toolbar block above the header, and
+        // "Display Options" weekday checkboxes below the grid.
+        List<BlockDetector.Block> sisBlocks = new ArrayList<>();
+        sisBlocks.add(new BlockDetector.Block(610, 720, 930, 870));   // Mon
+        sisBlocks.add(new BlockDetector.Block(930, 720, 1240, 935));  // Tue
+        sisBlocks.add(new BlockDetector.Block(1240, 720, 1550, 935)); // Wed
+        sisBlocks.add(new BlockDetector.Block(70, 1910, 460, 2060));  // sidebar
+        sisBlocks.add(new BlockDetector.Block(600, 60, 920, 140));    // toolbar
+        List<OcrLine> sisLines = new ArrayList<>();
+        String[] enHdrs = {"Monday", "Tuesday", "Wednesday", "Thursday",
+                "Friday", "Saturday", "Sunday"};
+        for (int i = 0; i < enHdrs.length; i++) {
+            int cx = 770 + i * 313;
+            sisLines.add(new OcrLine(enHdrs[i], cx - 55, 655, cx + 55, 697));
+        }
+        // Display Options checkboxes below the grid must not win.
+        sisLines.add(new OcrLine("Monday", 1100, 2347, 1212, 2390));
+        sisLines.add(new OcrLine("Thursday", 1465, 2351, 1587, 2388));
+        sisLines.add(new OcrLine("Tuesday", 1103, 2416, 1217, 2459));
+        sisLines.add(new OcrLine("Friday", 1459, 2413, 1551, 2461));
+        sisLines.add(new OcrLine("Wednesday", 1103, 2473, 1256, 2516));
+        sisLines.add(new OcrLine("Saturday", 1462, 2474, 1582, 2516));
+        List<BlockDetector.Block> sisKept = TimetableParser.filterToGrid(
+                sisBlocks, sisLines, 3096, 2612);
+        check("filterToGrid drops sidebar+toolbar", sisKept.size() == 3);
+        boolean[] sisInf = new boolean[3];
+        int[] sisWds = TimetableParser.inferWeekdays(
+                sisKept, sisLines, 3096, 2612, sisInf);
+        check("header row beats Display Options",
+                sisWds[0] == 1 && sisWds[1] == 2 && sisWds[2] == 3);
+        // No header at all: filter is a no-op.
+        check("filterToGrid no header no-op",
+                TimetableParser.filterToGrid(sisBlocks,
+                        new ArrayList<OcrLine>(), 3096, 2612).size() == 5);
+
+        // --- Status-bar clock must not poison the time gutter.
+        List<BlockDetector.Block> clockBlocks = new ArrayList<>();
+        clockBlocks.add(new BlockDetector.Block(610, 720, 930, 935));
+        List<OcrLine> clockLines = new ArrayList<>();
+        clockLines.add(new OcrLine("17:17", 46, 24, 146, 67));
+        String[] gutter = {"08:30", "09:30", "10:30", "11:30", "13:30"};
+        for (int i = 0; i < gutter.length; i++) {
+            int y = 777 + i * 102;
+            clockLines.add(new OcrLine(gutter[i], 525, y, 608, y + 33));
+        }
+        boolean[] clockInf = new boolean[1];
+        int[][] clockTimes = TimetableParser.inferTimes(
+                clockBlocks, clockLines, 3096, 2612, clockInf);
+        check("clock anchor ignored", clockTimes[0] != null
+                && clockTimes[0][0] >= 450 && clockTimes[0][0] <= 530);
+
+        // --- Empty tail fragment merges into its course block; two
+        // content-bearing stacked courses do not merge.
+        List<BlockDetector.Block> fragBlocks = new ArrayList<>();
+        fragBlocks.add(new BlockDetector.Block(1858, 1615, 2171, 1880));
+        fragBlocks.add(new BlockDetector.Block(1858, 1867, 2171, 2039));
+        List<OcrLine> fragLines = new ArrayList<>();
+        fragLines.add(new OcrLine("MAT 1001 - T39", 1900, 1700, 2130, 1740));
+        fragLines.add(new OcrLine("19:00 - 20:20", 1920, 1790, 2110, 1830));
+        fragLines.add(new OcrLine("Teaching C Building 106",
+                1863, 1830, 2161, 1862));
+        List<BlockDetector.Block> fragMerged = TimetableParser.splitStacked(
+                fragBlocks, fragLines);
+        check("empty fragment merged", fragMerged.size() == 1
+                && fragMerged.get(0).bottom == 2039);
+        List<OcrLine> stackLines = new ArrayList<>(fragLines);
+        stackLines.add(new OcrLine("CSC 1001 - T07", 1900, 1920, 2130, 1960));
+        // A full-height cell whose white text whole OCR missed must
+        // not be swallowed by the course below it.
+        List<BlockDetector.Block> whiteBlocks = new ArrayList<>();
+        whiteBlocks.add(new BlockDetector.Block(638, 500, 814, 800));
+        whiteBlocks.add(new BlockDetector.Block(638, 802, 814, 1100));
+        List<OcrLine> whiteLines = new ArrayList<>();
+        whiteLines.add(new OcrLine("操作系统", 649, 826, 775, 864));
+        whiteLines.add(new OcrLine("@机房501", 660, 880, 790, 918));
+        check("missed-text cell not merged",
+                TimetableParser.splitStacked(whiteBlocks, whiteLines)
+                        .size() == 2);
+        check("content fragment not merged",
+                TimetableParser.splitStacked(fragBlocks, stackLines)
+                        .size() == 2);
+
+        // --- Orange overlap cell: one block, two courses in its text,
+        // plus green duplicates of both -> exactly two candidates.
+        List<BlockDetector.Block> orangeBlocks = new ArrayList<>();
+        orangeBlocks.add(new BlockDetector.Block(1237, 1609, 1553, 1901));
+        orangeBlocks.add(new BlockDetector.Block(1237, 1471, 1553, 1619));
+        orangeBlocks.add(new BlockDetector.Block(1237, 1894, 1553, 2039));
+        List<String> orangeTexts = new ArrayList<>();
+        orangeTexts.add("CSC 1001 - T07\nTutorial\n18:00 - 18:50\n"
+                + "Teaching D Building 414\nMAT 2040 - T10\nTutorial\n"
+                + "19:00 - 19:50\nTeaching B Building 301");
+        orangeTexts.add("CSC1001-T07\n18:00 - 18:50\n"
+                + "TeachingDBuilding414");
+        orangeTexts.add("MAT 2040-T10\nTutorial\n19:00 - 19:50\n"
+                + "Teaching B Building 301");
+        List<Candidate> orange = TimetableParser.assemble(orangeBlocks,
+                orangeTexts, sisLines, 3096, 2612);
+        check("orange cell split + dedup", orange.size() == 2);
+        check("orange wed evening times", orange.size() == 2
+                && orange.get(0).weekday == 3
+                && orange.get(0).startMin == 1080
+                && orange.get(1).startMin == 1140);
+        check("orange rooms kept", orange.size() == 2
+                && orange.get(0).room.contains("414")
+                && orange.get(1).room.contains("301"));
+
+        // --- English room glued by OCR is re-spaced.
+        Candidate roomy = TimetableParser.parseBlockText(
+                "DAI 1000 - L06\nLecture\n08:30 - 09:20\n"
+                + "TeachingDBuilding208");
+        check("room respaced", roomy.room.equals("Teaching D Building 208"));
+        Candidate roomy2 = TimetableParser.parseBlockText(
+                "MAT 2040 - L03\nLecture\n08:30 - 09:50\n"
+                + "TeachingComplexC201");
+        check("room complex respaced",
+                roomy2.room.equals("Teaching Complex C201"));
+
+        // --- Sidebar furniture candidate dropped in assemble even
+        // without a header fit (no time/room/code/Chinese name).
+        List<BlockDetector.Block> furnBlocks = new ArrayList<>();
+        furnBlocks.add(new BlockDetector.Block(70, 1910, 460, 2060));
+        furnBlocks.add(new BlockDetector.Block(610, 720, 930, 870));
+        List<String> furnTexts = new ArrayList<>();
+        furnTexts.add("Personal\nCampus\nInformation\nAcademic Records");
+        furnTexts.add("DAI 1000 - L06\nLecture\n08:30 - 09:20\n"
+                + "Teaching D Building 208");
+        List<Candidate> furn = TimetableParser.assemble(furnBlocks,
+                furnTexts, new ArrayList<OcrLine>(), 3096, 2612);
+        check("furniture candidate dropped", furn.size() == 1
+                && furn.get(0).name.startsWith("DAI"));
+
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " FAILURES");
         if (failures > 0) System.exit(1);
     }
