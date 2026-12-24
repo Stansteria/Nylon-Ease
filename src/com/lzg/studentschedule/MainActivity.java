@@ -95,6 +95,7 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         db = Db.get(this);
         IconSwitcher.applyAndSchedule(this);
+        AnonymousStats.ping(this);
         eventsMonthMode = getSharedPreferences("ui", MODE_PRIVATE)
                 .getBoolean("events_month_mode", false);
         iconCalibReceiver = new android.content.BroadcastReceiver() {
@@ -3016,102 +3017,12 @@ public class MainActivity extends Activity {
         verRow.addView(verTexts, Ui.lp(0, -2, 1));
         ver.addView(verRow);
         page.addView(ver);
-
-        // Desktop icon sync (v0.17): current period preview, real
-        // PackageManager state, manual calibration, OEM hints.
-        // The tablet icon not updating is usually the OEM battery
-        // saver / autostart block or a launcher icon cache, not
-        // the alias logic — this card makes that diagnosable.
-        TextView secI = Ui.label(this, "桌面图标");
-        Ui.margins(secI, this, 4, 22, 0, 0);
-        page.addView(secI);
-        LinearLayout iconCard = card();
-        LinearLayout iconRow = Ui.row(this);
-        final ImageView iconPreview = new ImageView(this);
-        iconPreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iconPreview.setElevation(0f);
-        iconRow.addView(iconPreview,
-                Ui.lp(Ui.dpi(this, 64), Ui.dpi(this, 64)));
-        LinearLayout iconTexts = Ui.column(this);
-        Ui.margins(iconTexts, this, 16, 0, 0, 0);
-        final TextView iconTitle = Ui.text(this, "", 17, Theme.INK, true);
-        iconTexts.addView(iconTitle);
-        final TextView iconStatus = Ui.text(this, "", 13,
-                Theme.INK_SECONDARY, false);
-        Ui.margins(iconStatus, this, 0, 4, 0, 0);
-        iconTexts.addView(iconStatus);
-        iconRow.addView(iconTexts, Ui.lp(0, -2, 1));
-        iconCard.addView(iconRow);
-        final Runnable refreshIconCard = new Runnable() {
-            @Override public void run() {
-                int period = IconSwitcher.currentPeriod();
-                int enabled = IconSwitcher.enabledPeriod(MainActivity.this);
-                iconPreview.setImageResource(IconSwitcher.iconRes(period));
-                iconTitle.setText("现在应该是「"
-                        + IconSwitcher.PERIOD_NAMES[period] + "」");
-                String state = enabled == period
-                        ? "系统里启用的正是这个图标 ✓"
-                        : enabled >= 0
-                                ? "系统里启用的还是「"
-                                        + IconSwitcher.PERIOD_NAMES[enabled]
-                                        + "」，点下面立即校准"
-                                : "系统里图标状态异常，点下面立即校准";
-                iconStatus.setText(IconSwitcher.periodRange(period)
-                        + " · " + state + "\n精确闹钟权限："
-                        + (IconSwitcher.canScheduleExact(MainActivity.this)
-                                ? "已允许 ✓" : "未允许（图标可能延迟切换）"));
-            }
-        };
-        refreshIconCard.run();
-        TextView calibBtn = Ui.ghostButton(this, "立即校准图标", Theme.PURPLE);
-        Ui.margins(calibBtn, this, 0, 16, 0, 0);
-        calibBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                vibrate(16, 90);
-                IconSwitcher.Result r = IconSwitcher.calibrate(
-                        MainActivity.this, true);
-                IconSwitcher.scheduleNext(MainActivity.this, true);
-                refreshIconCard.run();
-                if (!r.verified) {
-                    toast("校准没生效，可能是系统限制，请看下面提示");
-                } else if (r.enabledBefore != r.period) {
-                    toast("已切换到「" + IconSwitcher.PERIOD_NAMES[r.period]
-                            + "」，回桌面看看");
-                } else {
-                    toast("图标已经是对的，已提醒桌面刷新；"
-                            + "若桌面仍是旧图，是桌面缓存");
-                }
-            }
-        });
-        iconCard.addView(calibBtn, Ui.lp(-1, -2));
-        TextView iconHint = Ui.text(this,
-                "平板/手机图标没跟上时先点「立即校准图标」。还不行多半是"
-                        + "系统省电把 App 冻住了：请在系统设置里允许 Nylon Ease"
-                        + "自启动、关闭省电限制/电池优化，并允许精确闹钟。"
-                        + "另外，放一个桌面小组件也能帮图标按时同步；"
-                        + "如果桌面上放的是快捷方式（不是应用图标本身），"
-                        + "它不会跟着变，删掉重新从应用列表拖出来即可。",
-                13, Theme.INK_SECONDARY, false);
-        Ui.margins(iconHint, this, 0, 14, 0, 0);
-        iconCard.addView(iconHint);
-        TextView appSettingsBtn = Ui.ghostButton(this,
-                "打开应用设置（自启动 / 省电 / 精确闹钟）", Theme.PURPLE);
-        Ui.margins(appSettingsBtn, this, 0, 14, 0, 0);
-        appSettingsBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                try {
-                    Intent i = new Intent(
-                            android.provider.Settings
-                                    .ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:" + getPackageName()));
-                    startActivity(i);
-                } catch (Exception e) {
-                    toast("打不开系统设置，请手动到设置里找 Nylon Ease");
-                }
-            }
-        });
-        iconCard.addView(appSettingsBtn, Ui.lp(-1, -2));
-        page.addView(iconCard);
+        TextView privacy = Ui.text(this,
+                "隐私：仅匿名统计安装量（随机编号 + 版本号，每天至多一次），"
+                        + "不收集任何个人信息或设备标识。",
+                12, Theme.INK_SECONDARY, false);
+        Ui.margins(privacy, this, 4, 10, 4, 0);
+        page.addView(privacy);
 
         // Data clearing
         TextView secD = Ui.label(this, "数据");

@@ -60,3 +60,5 @@ org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.6.0:jar:22357
 org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.6.0:jar:16201
 org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.1:jar:19515
 org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.6.1:jar:1492143
+com.google.mlkit:text-recognition:16.0.1:aar:1383148
+com.google.android.gms:play-services-mlkit-text-recognition:19.0.1:aar:78045

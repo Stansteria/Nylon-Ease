@@ -1,0 +1,13 @@
+name = "nylon-ease-stats"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# KV namespace for device / daily-active records.
+# Create it once:  wrangler kv namespace create STATS
+# then paste the returned id below (the id is not a secret).
+[[kv_namespaces]]
+binding = "STATS"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# STATS_SECRET is NOT set here. Set it as an encrypted secret:
+#   wrangler secret put STATS_SECRET

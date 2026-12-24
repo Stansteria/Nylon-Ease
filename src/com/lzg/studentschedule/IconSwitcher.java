@@ -72,7 +72,8 @@ import java.util.Calendar;
  *    alarms an OEM saver silently cancelled.
  *  - After every switch the PackageManager state is re-read and
  *    verified; one retry if it did not stick.
- *  - Manual "立即校准图标" in Settings (calibrate(force=true)):
+ *  - Manual calibration entry point calibrate(force=true)
+ *    (the Settings card UI was removed in 0.18 at user request):
  *    fixes a mismatch, or — if already correct — re-asserts the
  *    enabled state once so the launcher gets a fresh
  *    PACKAGE_CHANGED nudge to drop its cached bitmap. This is the

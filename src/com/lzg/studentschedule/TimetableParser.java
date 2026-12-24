@@ -86,8 +86,14 @@ private static final String WD_CHARS = "一二三四五六日天";
 private static final Pattern WEEKDAY_PAT =
 Pattern.compile("(?:周|星期|礼拜)([一二三四五六日天])");
 private static final Pattern TIME_RANGE = Pattern.compile(
-"(\\d{1,2})[:：](\\d{2})\\s*[-~—–至]\\s*(\\d{1,2})[:：](\\d{2})");
-private static final Pattern TIME_ONE = Pattern.compile("(\\d{1,2})[:：](\\d{2})");
+"(\\d{1,2})\\s*[:：]\\s*(\\d{2})\\s*[-~—–至]\\s*(\\d{1,2})\\s*[:：]\\s*(\\d{2})");
+private static final Pattern TIME_ONE = Pattern.compile(
+"(\\d{1,2})\\s*[:：]\\s*(\\d{2})");
+// ML Kit misreads digits inside times (14:3O, 15:1S, 16.30-18.15,
+// full-width colon, spaces). Only trusted in an explicit range.
+private static final Pattern FUZZY_TIME_RANGE = Pattern.compile(
+"([0-9OoQBIl|]{1,2})\\s*[:：;.．]\\s*([0-9OoQBIl|Ss]{2})"
++ "\\s*[-~—–至]\\s*([0-9OoQIl|]{1,2})\\s*[:：;.．]\\s*([0-9OoQIl|Ss]{2})");
 private static final Pattern SECTION_RANGE = Pattern.compile(
 "第?\\s*(\\d{1,2})\\s*[-~—–至]\\s*(\\d{1,2})\\s*节");
 private static final Pattern SECTION_ONE = Pattern.compile("第\\s*(\\d{1,2})\\s*节");
@@ -293,6 +299,8 @@ return i >= 6? 7: i + 1; // 日/天 -> 7
 
 /** Returns {startMin, endMin} or null. */
 static int[] extractTime(String t) {
+int[] fuzzy = extractFuzzyTimeRange(t);
+if (fuzzy != null) return fuzzy;
 Matcher m = TIME_RANGE.matcher(t);
 if (m.find()) {
 int s = Integer.parseInt(m.group(1)) * 60 + Integer.parseInt(m.group(2));
@@ -379,11 +387,14 @@ return c;
     // Letters may contain OCR-confused 0/1 (EC0N for ECON); normalised
     // back in parseBlockText. Must contain at least one real letter,
     // checked there, so room codes like "B312" do not match.
+    // Subject may carry confused digits (EC0N, M4TH), the number and
+    // section may carry confused letters (MATH 2O1O-ETO1); all are
+    // normalised back in parseBlockText. Callers upper-case first.
     private static final Pattern CODE_PAT = Pattern.compile(
-            "^([A-Z]{2,5}|[A-Z][A-Z0-9]{1,3}[A-Z])\\s?(\\d{3,4})"
+            "^([A-Z]{2,5}|[A-Z][A-Z0-9]{1,3}[A-Z])\\s?([0-9OoQIl|]{3,4})"
                     + "\\s*[-–—]?\\s*"
-                    + "([A-Z]{2,3}[0-9]{1,2}(?![0-9A-Z])"
-                    + "|[A-Z][0-9]{1,2}(?![0-9])|[A-Z](?![0-9]))?");
+                    + "([A-Z]{2,3}[0-9OoQIl|]{1,2}(?![0-9A-Za-z])"
+                    + "|[A-Z][0-9OoQIl|]{1,2}(?![0-9])|[A-Z](?![0-9]))?");
     private static final Pattern TYPE_PAT = Pattern.compile(
             "(?i)\\b(Interactive\\s+Tutorial|Lecture|Tutorial|Classwork|"
                     + "Exercise|Laboratory|Lab|Seminar|Interactive)\\b");
@@ -416,7 +427,7 @@ return c;
             List<Integer> starts = new ArrayList<>(); // y of each course start line
             for (int i = 0; i < inside.size(); i++) {
                 String t = inside.get(i).text.trim();
-                if (CODE_PAT.matcher(t).find()) {
+                if (isCodeLine(t)) {
                     starts.add(inside.get(i).top);
                 } else if (i > 0 && isStackedStart(inside, i)) {
                     starts.add(inside.get(i).top);
@@ -520,10 +531,7 @@ return c;
                     || l.cy() < b.top || l.cy() > b.bottom) continue;
             String t = l.text.trim();
             if (t.isEmpty()) continue;
-            Matcher code = CODE_PAT.matcher(t);
-            if (code.find() && code.group(1).matches(".*[A-Z].*")) {
-                return true;
-            }
+            if (isCodeLine(t)) return true;
             if (TIME_RANGE.matcher(t).find() || AT_PAT.matcher(t).find()
                     || SECTION_RANGE.matcher(t).find()
                     || SECTION_ONE.matcher(t).find()) return true;
@@ -550,7 +558,7 @@ return c;
         // codes, and type words ("Lecture") after a code line that
         // looks room-like must not start a phantom course.
         if (!t.matches(".*[\\u4e00-\\u9fa5].*")) return false;
-        if (CODE_PAT.matcher(prev).find()) return false;
+        if (isCodeLine(prev)) return false;
         if (!AT_PAT.matcher(prev).find() && !looksLikeRoom(prev)) return false;
         if (t.length() < 3) return false;
         if (AT_PAT.matcher(t).find() || looksLikeRoom(t)) return false;
@@ -569,6 +577,424 @@ return c;
                 || TIME_RANGE.matcher(next).find();
     }
 
+
+    // ---------- ML Kit noise normalisation (v0.18) ----------
+    // Desktop RapidOCR reads these cells cleanly; on-device ML Kit
+    // garbles small text (full-width punctuation, O/0, I/1, S/5,
+    // dropped spaces, near-miss English words). Everything below is
+    // deterministic cleanup applied before structure parsing.
+
+    /** Full-width -> half-width, dash/quote variants unified. */
+    static String normalizeOcrLine(String t) {
+        if (t == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch >= '！' && ch <= '～') ch = (char) (ch - 0xFEE0);
+            else if (ch == '　') ch = ' ';
+            else if (ch == '—' || ch == '–' || ch == '―') ch = '-';
+            else if (ch == '‘' || ch == '’') ch = '\'';
+            else if (ch == '“' || ch == '”') continue;
+            else if (ch == 'Ç' || ch == 'Ć' || ch == 'ç') ch = 'C';
+            sb.append(ch);
+        }
+        String out = sb.toString().trim();
+        // ML Kit Chinese model: "$TAT" for STAT, and stray Han
+        // characters injected into English words (Sh恤u, Yagumo血).
+        out = out.replaceAll("\\$(?=[A-Za-z])", "S");
+        int latin = 0, cjk = 0;
+        for (int i = 0; i < out.length(); i++) {
+            char ch = out.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) latin++;
+            else if (ch >= '\u4e00' && ch <= '\u9fa5') cjk++;
+        }
+        if (latin >= 4 && cjk > 0 && cjk <= latin) {
+            out = out.replaceAll("[\u4e00-\u9fa5]+", "");
+        }
+        return out.trim();
+    }
+
+    private static int fuzzyDigitToken(String tok) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tok.length(); i++) {
+            char ch = tok.charAt(i);
+            switch (ch) {
+                case 'O': case 'o': case 'Q': sb.append('0'); break;
+                case 'I': case 'l': case '|': case '!': sb.append('1'); break;
+                case 'S': case 's': sb.append('5'); break;
+                case 'Z': case 'z': sb.append('2'); break;
+                case 'B': sb.append('8'); break;
+                case 'G': sb.append('6'); break;
+                default: sb.append(ch);
+            }
+        }
+        try {
+            return Integer.parseInt(sb.toString());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** Explicit time range tolerating OCR digit confusions. */
+    static int[] extractFuzzyTimeRange(String t) {
+        if (t == null) return null;
+        Matcher m = FUZZY_TIME_RANGE.matcher(normalizeOcrLine(t));
+        while (m.find()) {
+            int sh = fuzzyDigitToken(m.group(1));
+            int sm = fuzzyDigitToken(m.group(2));
+            int eh = fuzzyDigitToken(m.group(3));
+            int em = fuzzyDigitToken(m.group(4));
+            if (sh < 0 || eh < 0 || sm < 0 || em < 0) continue;
+            if (sh > 23 || eh > 23 || sm > 59 || em > 59) continue;
+            int start = sh * 60 + sm, end = eh * 60 + em;
+            // A course range is 20min..6h; rejects date-like noise.
+            if (end > start && end - start >= 20 && end - start <= 360) {
+                return new int[]{start, end};
+            }
+        }
+        return null;
+    }
+
+    private static int editDistance(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int[] cur = new int[b.length() + 1];
+            cur[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1),
+                        prev[j - 1] + cost);
+            }
+            prev = cur;
+        }
+        return prev[b.length()];
+    }
+
+    /** Unique near-miss dictionary word, or null. Exact match wins. */
+    private static String fuzzyWord(String token, String[] dict,
+                                    boolean caseSensitive) {
+        return fuzzyWord(token, dict, caseSensitive, false);
+    }
+
+    private static String fuzzyWord(String token, String[] dict,
+                                    boolean caseSensitive,
+                                    boolean shortDist2) {
+        String probe = caseSensitive ? token : token.toLowerCase();
+        for (String d : dict) {
+            String dd = caseSensitive ? d : d.toLowerCase();
+            if (dd.equals(probe)) return d;
+        }
+        int maxDist = probe.length() >= 7
+                || (shortDist2 && probe.length() == 3) ? 2 : 1;
+        String best = null;
+        int bestDist = Integer.MAX_VALUE;
+        boolean tie = false;
+        for (String d : dict) {
+            String dd = caseSensitive ? d : d.toLowerCase();
+            if (Math.abs(dd.length() - probe.length()) > maxDist) continue;
+            int dist = editDistance(probe, dd);
+            if (dist < bestDist) {
+                bestDist = dist; best = d; tie = false;
+            } else if (dist == bestDist) {
+                tie = true;
+            }
+        }
+        if (best == null || bestDist > maxDist || tie) return null;
+        // Short words at distance 2 (Kcc -> Kee) only when the first
+        // letter survived, to avoid rewriting real short words.
+        if (bestDist == 2 && probe.length() < 7
+                && Character.toLowerCase(best.charAt(0))
+                        != Character.toLowerCase(probe.charAt(0))) {
+            return null;
+        }
+        return best;
+    }
+
+    private static final String[] SUBJECT_CODES = {
+            "MATH", "MAT", "CSC", "DAI", "DDA", "ENG", "CHI", "PED",
+            "CEC", "ELTU", "STAT", "PHED", "PHYS", "CHEM", "BIOL",
+            "ECON", "FINA", "ACCT", "MGMT", "MKTG", "PSYC", "SOCI",
+            "HIST", "PHIL", "GEOG", "CS", "EE", "ME", "CE", "IE",
+            "BA", "LAW", "MED", "NURS", "ARTS", "MUSI", "LANG",
+            "LING", "TRAN", "JOUR", "COMM", "EDUC", "ENVS", "DATA",
+            "AIST", "EIE", "ERG", "SEEM", "BMEG", "CENG", "MAEG",
+            "IERG", "ESTR", "UGED", "UGEA", "UGEB", "UGEC", "UGED",
+            "CHLT", "JASP", "KORE", "FREN", "GERM", "SPAN", "ITAL",
+            "RUSS", "ARAB", "HIND", "THAI", "VIET", "INDO",
+    };
+
+    /** "M4TH"/"EITU"/"EC0N" -> "MATH"/"ELTU"/"ECON". */
+    static String normaliseSubject(String raw) {
+        String t = raw.toUpperCase()
+                .replace('0', 'O').replace('1', 'I').replace('4', 'A')
+                .replace('5', 'S').replace('8', 'B').replace('2', 'Z');
+        String fixed = fuzzyWord(t, SUBJECT_CODES, true);
+        return fixed != null ? fixed : t;
+    }
+
+    /** Course number/section digit part: O->0, I/l->1, S->5... */
+    private static String normaliseDigits(String raw) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            switch (ch) {
+                case 'O': case 'o': case 'Q': sb.append('0'); break;
+                case 'I': case 'l': case '|': sb.append('1'); break;
+                case 'S': case 's': sb.append('5'); break;
+                case 'Z': case 'z': sb.append('2'); break;
+                case 'B': sb.append('8'); break;
+                default: sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Section like ET01 / L06 / E, tolerating ETO1 / LO6. */
+    private static String normaliseSection(String raw) {
+        if (raw == null) return null;
+        String t = raw.toUpperCase().trim();
+        int split = 0;
+        while (split < t.length()
+                && Character.isLetter(t.charAt(split))) {
+            // ETO1 / LO6: an O/Q/I/l followed only by digit-like
+            // chars is really the first digit of the section number.
+            char ch = t.charAt(split);
+            if (split >= 1 && "OQIL".indexOf(ch) >= 0
+                    && t.substring(split).matches("[0-9OQIL|]+")
+                    && t.substring(split).matches(".*[0-9].*")) {
+                break;
+            }
+            split++;
+        }
+        if (split == 0) return t;
+        return t.substring(0, split) + normaliseDigits(t.substring(split));
+    }
+
+    private static final String[] TYPE_WORDS = {
+            "Interactive", "Tutorial", "Lecture", "Classwork",
+            "Exercise", "Laboratory", "Seminar", "Lab",
+    };
+
+    /** "lnteractive Tutoria1" / "Lecturc" -> canonical type words. */
+    private static final String[][] MISREADS = {
+            {"lecure", "Lecture"}, {"leclure", "Lecture"},
+            {"lbcura", "Lecture"}, {"locturg", "Lecture"},
+            {"lecturg", "Lecture"}, {"iecture", "Lecture"},
+            {"inleracve", "Interactive"}, {"irtteractve", "Interactive"},
+            {"interactve", "Interactive"}, {"interacive", "Interactive"},
+            {"lnteractive", "Interactive"}, {"inleractive", "Interactive"},
+            {"tulorial", "Tutorial"}, {"tutorlal", "Tutorial"},
+            {"classwprk", "Classwork"}, {"ciasswork", "Classwork"},
+            {"buikng", "Building"}, {"buiking", "Building"},
+            {"buiiding", "Building"}, {"buildlng", "Building"},
+            {"yagumo", "Yasumoto"}, {"yasumo", "Yasumoto"},
+            {"yagumoto", "Yasumoto"}, {"yasurnoto", "Yasumoto"},
+            {"shdw", "Shaw"}, {"perk", "Park"},
+    };
+
+    static String applyMisreads(String line) {
+        String out = line;
+        for (String[] pair : MISREADS) {
+            out = out.replaceAll("(?i)\\b" + pair[0] + "\\b", pair[1]);
+        }
+        // Phrase context: Lady Shu/Shdw is Shaw, Lee Shu is Shau.
+        out = out.replaceAll("(?i)\\bLady\\s+Sh[ud]w?\\b", "Lady Shaw");
+        out = out.replaceAll("(?i)\\bLee\\s+Shu\\b", "Lee Shau");
+        return out;
+    }
+
+    static String normalizeTypeWords(String line) {
+        line = applyMisreads(line);
+        Matcher m = Pattern.compile("[A-Za-z][A-Za-z0-9]{2,}").matcher(line);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String tok = m.group();
+            String probe = tok.replace('1', 'l').replace('0', 'o');
+            String fixed = fuzzyWord(probe, TYPE_WORDS, false);
+            m.appendReplacement(sb, Matcher.quoteReplacement(
+                    fixed != null ? fixed : tok));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static final String[] ROOM_WORDS = {
+            "Teaching", "Building", "Complex", "Sports", "Science",
+            "Centre", "Center", "Library", "Theatre", "Theater",
+            "Hall", "Park", "Acad", "Intl", "Lee", "Shau", "Kee",
+            "Lady", "Shaw", "Yasumoto", "Wu", "Ho", "Man", "Yuen",
+            "Chung", "Chi", "New", "Asia", "United", "College",
+            "Main", "Road", "Street", "Avenue", "North", "South",
+            "East", "West", "Upper", "Lower", "Annex", "Tower",
+            "Block", "Room", "Floor", "Bldg", "Lecture", "General",
+            "Education", "Engineering", "Medical", "Student",
+            "Activity", "Cultural", "Auditorium", "Gymnasium",
+            "Stadium", "Pool", "Court", "Field", "Garden", "House",
+            "Residence", "Dormitory", "Canteen", "Office", "Centre",
+    };
+
+    /**
+     * Score one OCR read of a block by how much course structure it
+     * carries; used to pick among preprocessing variants and between
+     * whole-image lines vs. the per-block crop.
+     */
+    static int blockTextScore(String text) {
+        if (text == null || text.trim().isEmpty()) return -1000;
+        Candidate c = parseBlockText(text);
+        int score = 0;
+        String upper = normalizeOcrLine(text).toUpperCase();
+        if (CODE_PAT.matcher(upper).find()) score += 40;
+        if (extractFuzzyTimeRange(text) != null) score += 30;
+        if (TYPE_PAT.matcher(normalizeTypeWords(text)).find()) score += 15;
+        if (!c.room.isEmpty()) score += 15 + Math.min(10, c.room.length());
+        if (!c.name.isEmpty() && !c.name.equals("未识别课程")) {
+            score += 10 + Math.min(15, c.name.length());
+        }
+        // Garbage symbols / stray fragments drag the score down.
+        int garbage = 0, letters = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (Character.isLetterOrDigit(ch)
+                    || (ch >= '\u4e00' && ch <= '\u9fa5')) letters++;
+            else if ("@-:/() '.".indexOf(ch) < 0
+                    && !Character.isWhitespace(ch)) garbage++;
+        }
+        score -= garbage * 4;
+        if (letters < 4) score -= 30;
+        int latin = 0, cjk = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) latin++;
+            else if (ch >= '\u4e00' && ch <= '\u9fa5') cjk++;
+        }
+        if (latin >= 8 && cjk > 0 && cjk <= latin) score -= cjk * 6;
+        return score;
+    }
+
+    /**
+     * Pick the cleanest of several OCR reads of the same block
+     * (preprocessing variants), with a consensus bonus for fields
+     * several reads agree on, and field-level merge: if the winner
+     * lacks a room/time that another read of the same course has,
+     * that line is appended so the parser still sees it.
+     */
+    public static String pickBestBlockText(List<String> variants) {
+        String best = "";
+        int bestScore = Integer.MIN_VALUE;
+        List<Candidate> parsed = new ArrayList<>();
+        for (String v : variants) {
+            parsed.add(v == null || v.trim().isEmpty()
+                    ? null : parseBlockText(v));
+        }
+        for (int i = 0; i < variants.size(); i++) {
+            String v = variants.get(i);
+            if (v == null || v.trim().isEmpty()) continue;
+            int score = blockTextScore(v);
+            Candidate ci = parsed.get(i);
+            if (ci != null) {
+                for (int j = 0; j < variants.size(); j++) {
+                    if (j == i || parsed.get(j) == null) continue;
+                    Candidate cj = parsed.get(j);
+                    if (!ci.name.isEmpty() && ci.name.equals(cj.name)) {
+                        score += 8;
+                    }
+                    if (ci.startMin >= 0 && ci.startMin == cj.startMin
+                            && ci.endMin == cj.endMin) score += 8;
+                    if (!ci.room.isEmpty() && ci.room.equals(cj.room)) {
+                        score += 6;
+                    }
+                }
+            }
+            if (score > bestScore) { bestScore = score; best = v; }
+        }
+        if (best.isEmpty()) return "";
+        Candidate winner = parseBlockText(best);
+        StringBuilder merged = new StringBuilder(best);
+        for (int i = 0; i < variants.size(); i++) {
+            Candidate cj = parsed.get(i);
+            if (cj == null) continue;
+            boolean sameName = winner.name.isEmpty()
+                    || winner.name.equals(cj.name)
+                    || dedupKey(winner).equals(dedupKey(cj));
+            if (!sameName) continue;
+            if (winner.room.isEmpty() && !cj.room.isEmpty()) {
+                merged.append('\n').append(cj.room);
+                winner.room = cj.room;
+            }
+            if (winner.startMin < 0 && cj.startMin >= 0) {
+                merged.append('\n')
+                        .append(String.format("%02d:%02d-%02d:%02d",
+                                cj.startMin / 60, cj.startMin % 60,
+                                cj.endMin / 60, cj.endMin % 60));
+                winner.startMin = cj.startMin;
+                winner.endMin = cj.endMin;
+            }
+        }
+        return merged.toString();
+    }
+
+    /**
+     * ML Kit glues a whole cell into one token
+     * ("ELTU1001AFC1ClassworkLeeShauKeeBuilding301"). Re-insert
+     * boundaries before type words and room keywords, and between a
+     * digit and a following capitalised word.
+     */
+    static String deglueLine(String t) {
+        if (!t.matches(".*[A-Za-z].*")) return t;
+        String out = t;
+        out = out.replaceAll(
+                "(?i)([0-9A-Za-z])(Interactive|Inleracve|Tutorial|Tulorial|Lecture|Lecure|Leclure|Classwork|Classwprk|Exercise|Laboratory|Seminar)(?![a-z])",
+                "$1 $2");
+        out = out.replaceAll(
+                "([0-9a-z])(Lee|Lady|Yasumoto|Science|Teaching|Sports|Wu)(?=[A-Z ]|$)",
+                "$1 $2");
+        out = out.replaceAll("([0-9])([A-Z][a-z]{2,})", "$1 $2");
+        out = out.replaceAll("([a-z])([A-Z][a-z]{2,})", "$1 $2");
+        return out.replaceAll("\\s+", " ").trim();
+    }
+
+    private static final String[] NON_SUBJECTS = {
+            "BLDG", "BUILDING", "ROOM", "HALL", "CENTRE", "CENTER",
+            "COMPLEX", "PARK", "SCIENCE", "TEACHING", "SPORTS",
+            "LIBRARY", "LECTURE", "TUTORIAL", "CLASSWORK", "LT",
+    };
+
+    private static int countCodeLines(String text) {
+        int n = 0;
+        for (String ln : text.split("\n")) {
+            if (isCodeLine(ln.trim())) n++;
+        }
+        return n;
+    }
+
+    private static boolean isCodeLine(String t) {
+        String norm = normalizeOcrLine(t);
+        Matcher m = CODE_PAT.matcher(norm.toUpperCase());
+        if (!m.find() || !m.group(1).matches(".*[A-Z].*")) return false;
+        String subject = normaliseSubject(m.group(1));
+        for (String bad : NON_SUBJECTS) {
+            if (bad.equals(subject)) return false;
+        }
+        // "Bldg 402" is a room tail, not a course: a subject that is
+        // not a known course code must look like a code in the raw
+        // read (mostly upper-case), not a capitalised English word.
+        boolean known = false;
+        for (String code : SUBJECT_CODES) {
+            if (code.equals(subject)) { known = true; break; }
+        }
+        if (known) return true;
+        String rawSubject = norm.substring(0,
+                Math.min(norm.length(), m.group(1).length()));
+        int upper = 0, lower = 0;
+        for (int i = 0; i < rawSubject.length(); i++) {
+            char ch = rawSubject.charAt(i);
+            if (ch >= 'A' && ch <= 'Z') upper++;
+            else if (ch >= 'a' && ch <= 'z') lower++;
+        }
+        return upper >= 2 && lower == 0;
+    }
+
     /** Parse the OCR text of a single course block. */
     public static Candidate parseBlockText(String text) {
         Candidate c = new Candidate();
@@ -576,7 +1002,8 @@ return c;
         if (text == null) return c;
         List<String> lines = new ArrayList<>();
         for (String ln : text.split("\n")) {
-            String t = ln.trim();
+            String t = deglueLine(
+                    normalizeTypeWords(normalizeOcrLine(ln)));
             if (!t.isEmpty()) lines.add(t);
         }
         String joined = joinLines(lines);
@@ -612,14 +1039,13 @@ return c;
         }
         lines = cleaned;
 
-        // Explicit time range inside the block wins over row inference.
-        Matcher tm = TIME_RANGE.matcher(joined);
-        if (tm.find()) {
-            int s = Integer.parseInt(tm.group(1)) * 60 + Integer.parseInt(tm.group(2));
-            int e = Integer.parseInt(tm.group(3)) * 60 + Integer.parseInt(tm.group(4));
-            if (s < 24 * 60 && e > s && e <= 24 * 60) {
-                c.startMin = s; c.endMin = e;
-            }
+        // Explicit time range inside the block wins over row
+        // inference; fuzzy variant tolerates ML Kit digit confusions
+        // (14:3O-15:15, 15.30-16.15, full-width colon, spaces).
+        int[] fuzzyTime = extractFuzzyTimeRange(joined);
+        if (fuzzyTime != null) {
+            c.startMin = fuzzyTime[0];
+            c.endMin = fuzzyTime[1];
         }
 
         // English course-code style: CODE 1234 - SEC / Type / time / place.
@@ -628,30 +1054,45 @@ return c;
         int codeLine = -1;
         Matcher code = null;
         for (int i = 0; i < Math.min(3, lines.size()); i++) {
-            Matcher m = CODE_PAT.matcher(lines.get(i));
-            if (m.find() && m.group(1).matches(".*[A-Z].*")) {
-                code = m; codeLine = i; break;
-            }
+            if (!isCodeLine(lines.get(i))) continue;
+            Matcher m = CODE_PAT.matcher(lines.get(i).toUpperCase());
+            if (m.find()) { code = m; codeLine = i; break; }
         }
         if (code != null) {
             StringBuilder name = new StringBuilder();
-            name.append(code.group(1).replace('0', 'O').replace('1', 'I'))
-                    .append(' ').append(code.group(2));
-            String sec = code.group(3);
+            name.append(normaliseSubject(code.group(1)))
+                    .append(' ').append(normaliseDigits(code.group(2)));
+            String sec = normaliseSection(code.group(3));
             if (sec != null && !sec.isEmpty()) name.append('-').append(sec);
             List<String> rest = new ArrayList<>();
+            // Glued remainder on the code line itself
+            // ("STAT2001-C Lecture Science Centre L1" in one token
+            // stream) carries the type/room; do not throw it away.
+            String codeLineText = lines.get(codeLine);
+            if (code.end() < codeLineText.length()) {
+                String remainder = codeLineText.substring(code.end())
+                        .replaceAll("^[\\s\\-–—:]+", "").trim();
+                if (remainder.length() > 1) {
+                    lines.add(codeLine + 1, deglueLine(
+                            normalizeTypeWords(remainder)));
+                }
+            }
             int startLine = codeLine + 1;
             if ((sec == null || sec.isEmpty()) && lines.size() > startLine
-                    && lines.get(startLine).trim()
-                            .matches("[A-Z]{1,3}[0-9]{0,2}")) {
-                name.append('-').append(lines.get(startLine).trim());
+                    && lines.get(startLine).trim().toUpperCase()
+                            .matches("[A-Z]{1,3}[0-9OoQIl|]{0,2}")) {
+                name.append('-').append(normaliseSection(
+                        lines.get(startLine).trim()));
                 startLine++;
             }
             for (int i = startLine; i < lines.size(); i++) {
                 String t = lines.get(i);
+                if (extractFuzzyTimeRange(t) != null
+                        && t.replaceAll("[0-9OoQIl|Ss:;.\\-~ ]", "")
+                                .length() <= 2) continue;
                 if (TIME_RANGE.matcher(t).find()) continue;
                 Matcher ty = TYPE_PAT.matcher(t);
-                if (ty.find() && t.length() <= 24) {
+                if (ty.find() && (t.length() <= 24 || ty.start() <= 2)) {
                     name.append(' ').append(capitalise(ty.group(1)));
                     String leftover = ty.replaceAll("").trim();
                     if (leftover.length() > 1) rest.add(leftover);
@@ -715,9 +1156,15 @@ return c;
      * word boundaries so the preview shows a readable place.
      */
     private static String normaliseEnglishRoom(String s) {
+        s = normalizeOcrLine(s);
+        // Strip any time fragment that leaked into the room text.
+        s = FUZZY_TIME_RANGE.matcher(s).replaceAll(" ");
+        s = TIME_RANGE.matcher(s).replaceAll(" ");
+        s = TIME_ONE.matcher(s).replaceAll(" ");
         // "Int'l" (Yasumoto Int'l Acad Park) is read as Inti / Int1 /
         // IntI; the canonical room spelling is "Intl".
         s = s.replaceAll("(?i)\\bInt['’]?[i1l]\\b", "Intl");
+        s = s.replaceAll("(?i)\\bB1dg\\b", "Bldg");
         // Glued camel-case words: "LeeShauKee" -> "Lee Shau Kee",
         // "AcadParkLT6" -> "Acad Park LT6", "ManYuen" -> "Man Yuen".
         s = s.replaceAll("([a-z])([A-Z])", "$1 $2");
@@ -727,7 +1174,39 @@ return c;
                 "$1 $2 $3");
         s = s.replaceAll("(?i)(Complex|Building|Centre|Center|Bldg|Park|Hall)"
                 + "([A-Z]?\\d)", "$1 $2");
-        return s.replaceAll("\\s+", " ").trim();
+        // Word-level dictionary correction (Buildlng -> Building,
+        // Lee Shau Kcc -> Kee, Yasurnoto -> Yasumoto, Scienee ->
+        // Science), then drop stray symbols and repeated words.
+        StringBuilder out = new StringBuilder();
+        String prevWord = "";
+        for (String tok : s.split("\\s+")) {
+            if (tok.isEmpty()) continue;
+            String word = tok;
+            if (word.matches("(?i)LT[0-9OoQIl|GSBZ]")) {
+                char d = Character.toUpperCase(word.charAt(2));
+                word = "LT" + (d == 'G' ? "6" : d == 'S' ? "5"
+                        : d == 'B' ? "8" : d == 'Z' ? "2"
+                        : normaliseDigits(word.substring(2)));
+            } else if (word.matches("[A-Za-z]{3,}")) {
+                String fixed = fuzzyWord(word, ROOM_WORDS, false, true);
+                if (fixed != null) word = fixed;
+            } else if (false) {
+            } else if (word.matches("[0-9OoQIl|]{2,4}")
+                    && word.matches(".*[0-9].*")) {
+                word = normaliseDigits(word);
+            } else if (word.matches("[A-Za-z][0-9OoQIl|]{2,3}")) {
+                word = word.charAt(0) + normaliseDigits(word.substring(1));
+            }
+            word = word.replaceAll("^[^A-Za-z0-9]+|[^A-Za-z0-9']+$", "");
+            if (word.isEmpty() || word.equalsIgnoreCase(prevWord)) continue;
+            if (out.length() > 0) out.append(' ');
+            out.append(word);
+            prevWord = word;
+        }
+        String result = out.toString();
+        // "LT 3" -> "LT3"; a lone trailing room letter+number stays.
+        result = result.replaceAll("(?i)\\bLT\\s+([0-9])", "LT$1");
+        return result.trim();
     }
 
     private static boolean looksLikeRoom(String t) {
@@ -738,6 +1217,11 @@ return c;
     }
 
     private static String cleanName(String s) {
+        // Drop leaked time fragments / room tails from the name.
+        s = FUZZY_TIME_RANGE.matcher(normalizeOcrLine(s)).replaceAll(" ");
+        s = TIME_ONE.matcher(s).replaceAll(" ");
+        int at = Math.max(s.indexOf('@'), s.indexOf('＠'));
+        if (at > 0) s = s.substring(0, at);
         if (s.matches(".*[\\u4e00-\\u9fa5].*")) {
             s = s.replaceAll("\\s+", "");
         } else {
@@ -1131,9 +1615,24 @@ return c;
             return weekdayIndex(m.group(1).charAt(0));
         }
         String low = t.toLowerCase();
-        String[] en = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+        String[] en = {"monday", "tuesday", "wednesday", "thursday",
+                "friday", "saturday", "sunday"};
+        String[] abbr = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+        // "Monday Jan 11" (two-line CUSIS header read as one line),
+        // "MondayJan11" glued, or misread "Mondav" / "Tuesdav".
         for (int i = 0; i < en.length; i++) {
-            if (low.startsWith(en[i]) && t.length() <= 9) return i + 1;
+            if (low.startsWith(en[i])) return i + 1;
+            if (low.startsWith(abbr[i]) && t.length() <= 9) return i + 1;
+        }
+        String first = text.toLowerCase()
+                .replaceAll("[^a-z ]", " ").trim().split("\\s+")[0];
+        if (first.length() >= 5) {
+            String fixed = fuzzyWord(first, en, false);
+            if (fixed != null) {
+                for (int i = 0; i < en.length; i++) {
+                    if (en[i].equals(fixed)) return i + 1;
+                }
+            }
         }
         return 0;
     }
@@ -1480,10 +1979,10 @@ return c;
     private static String splitMergedCode(OcrLine l, BlockDetector.Block blk) {
         String t = l.text.trim();
         Pattern anyCode = Pattern.compile(
-                "([A-Z]{2,5}|[A-Z][A-Z0-9]{1,3}[A-Z])\\s?(\\d{3,4})"
+                "([A-Z]{2,5}|[A-Z][A-Z0-9]{1,3}[A-Z])\\s?([0-9OoQIl|]{3,4})"
                         + "\\s*[-–—]?\\s*"
-                        + "([A-Z]{2,3}[0-9]{1,2}(?![0-9A-Z])"
-                        + "|[A-Z][0-9]{1,2}(?![0-9])|[A-Z](?![0-9]))?");
+                        + "([A-Z]{2,3}[0-9OoQIl|]{1,2}(?![0-9A-Za-z])"
+                        + "|[A-Z][0-9OoQIl|]{1,2}(?![0-9])|[A-Z](?![0-9]))?");
         Matcher m = anyCode.matcher(t);
         List<Integer> starts = new ArrayList<>();
         List<String> segs = new ArrayList<>();
@@ -1519,13 +2018,46 @@ return c;
         }
         List<Integer> starts = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
-            Matcher m = CODE_PAT.matcher(lines.get(i));
-            if (m.find() && m.group(1).matches(".*[A-Z].*")) {
-                starts.add(i);
-            }
+            if (isCodeLine(lines.get(i))) starts.add(i);
         }
         List<String> out = new ArrayList<>();
         if (starts.size() < 2) {
+            // Codes too garbled to spot, but several explicit time
+            // ranges in one block still mean several stacked
+            // courses (Tue MATH x3 merged into one tall block).
+            // Each course is code/type lines, time line, room
+            // line(s); cut two lines before each later time line,
+            // never before the previous course's room line.
+            List<Integer> timeLines = new ArrayList<>();
+            for (int i = 0; i < lines.size(); i++) {
+                if (extractFuzzyTimeRange(lines.get(i)) != null) {
+                    timeLines.add(i);
+                }
+            }
+            if (timeLines.size() >= 2) {
+                List<Integer> cuts = new ArrayList<>();
+                cuts.add(0);
+                for (int k = 1; k < timeLines.size(); k++) {
+                    int cut = Math.max(timeLines.get(k - 1) + 2,
+                            timeLines.get(k) - 2);
+                    if (cut > cuts.get(cuts.size() - 1)
+                            && cut < lines.size()) cuts.add(cut);
+                }
+                if (cuts.size() >= 2) {
+                    for (int k = 0; k < cuts.size(); k++) {
+                        int from = cuts.get(k);
+                        int to = k + 1 < cuts.size() ? cuts.get(k + 1)
+                                : lines.size();
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = from; i < to; i++) {
+                            if (sb.length() > 0) sb.append('\n');
+                            sb.append(lines.get(i));
+                        }
+                        out.add(sb.toString());
+                    }
+                    return out;
+                }
+            }
             out.add(text);
             return out;
         }
@@ -1560,7 +2092,21 @@ return c;
         return k;
     }
 
+    private static String typeWordOf(String name) {
+        Matcher m = TYPE_PAT.matcher(name == null ? "" : name);
+        return m.find() ? m.group(1).toLowerCase() : "";
+    }
+
     private static boolean sameCourse(Candidate a, Candidate b) {
+        // Lecture and Tutorial of the same code are separate courses
+        // (Tue MATH 14:30 Lecture / 15:30 Tutorial); only an exact
+        // time+room match may still be an overlap-cell duplicate.
+        String ta = typeWordOf(a.name), tb = typeWordOf(b.name);
+        if (!ta.isEmpty() && !tb.isEmpty() && !ta.equals(tb)
+                && !(a.startMin == b.startMin && a.endMin == b.endMin
+                        && a.room.equals(b.room))) {
+            return false;
+        }
         return a.weekday == b.weekday
                 && Math.abs(a.startMin - b.startMin) <= 5
                 && !dedupKey(a).isEmpty()
@@ -1643,10 +2189,54 @@ return c;
                     && (insideText.contains("@") || insideText.contains("＠")
                         || CODE_PAT.matcher(insideText).find()
                         || TIME_RANGE.matcher(insideText).find());
-            if (insideRich) text = insideText;
-            else if (cropText.trim().length() >= insideText.trim().length()) {
-                text = cropText;
-            } else text = insideText;
+            // Whole-image lines used to win whenever they looked
+            // rich, but ML Kit whole-image reads can be the garbled
+            // ones while the multi-variant crop read is clean;
+            // compare structure scores, favouring inside lines on
+            // a near tie (they carry true line breaks).
+            // Choose between whole-image lines and the per-block
+            // crop read. Inside lines carry true line breaks and
+            // usually read Chinese cells best; the crop read (now
+            // dual-recognizer) wins only when clearly cleaner, e.g.
+            // English cells the Chinese model garbled whole-image.
+            // Whichever wins, an explicit time/room present only in
+            // the other read is appended so it is not lost.
+            int insideScore = blockTextScore(insideText);
+            int cropScore = blockTextScore(cropText);
+            String base, other;
+            if (insideText.trim().isEmpty()) {
+                base = cropText; other = insideText;
+            } else if (cropText.trim().isEmpty()) {
+                base = insideText; other = cropText;
+            } else if (countCodeLines(insideText) > 1
+                    || countCodeLines(cropText) > 1) {
+                base = insideRich
+                        && insideScore >= cropScore - 10
+                        ? insideText : cropText;
+                other = base == insideText ? cropText : insideText;
+            } else if (cropScore > insideScore + 15) {
+                base = cropText; other = insideText;
+            } else {
+                base = insideText; other = cropText;
+            }
+            text = base;
+            if (!other.trim().isEmpty()
+                    && countCodeLines(base) <= 1
+                    && countCodeLines(other) <= 1) {
+                Candidate baseC = parseBlockText(base);
+                Candidate otherC = parseBlockText(other);
+                StringBuilder merged = new StringBuilder(base);
+                if (baseC.startMin < 0 && otherC.startMin >= 0) {
+                    merged.append('\n').append(String.format(
+                            "%02d:%02d-%02d:%02d",
+                            otherC.startMin / 60, otherC.startMin % 60,
+                            otherC.endMin / 60, otherC.endMin % 60));
+                }
+                if (baseC.room.isEmpty() && !otherC.room.isEmpty()) {
+                    merged.append('\n').append(otherC.room);
+                }
+                text = merged.toString();
+            }
             // One detected block can still hold two stacked courses
             // (an orange "overlap" cell listing both tutorials) when
             // splitStacked had no whole-image lines to cut on; split

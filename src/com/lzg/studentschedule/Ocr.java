@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,11 +23,18 @@ import java.util.List;
  *   2. BlockDetector finds the coloured course cells from pixels
  *      (one block == one course), splitting fused columns and stacked
  *      courses.
- *   3. Each block is cropped, binarised (CropPreprocess) and OCR'd
- *      separately; whole-image lines inside the block are preferred
- *      when rich enough (see TimetableParser.assemble).
+ *   3. Each block is cropped and OCR'd separately in several
+ *      preprocessing variants; the cleanest read wins
+ *      (TimetableParser.pickBestBlockText).
  *   4. Weekday/time come from block coordinates vs. the anchors.
  * Falls back to the old text-only parser when no blocks are found.
+ *
+ * Dual recognizers (v0.18): the Chinese ML Kit model garbles English
+ * timetables (injects Han characters into words, glues cells into
+ * one token — seen on the user's CUSIS screenshot), while the Latin
+ * model cannot read Chinese course names. Both run, whole-image
+ * lines are merged by overlap keeping the cleaner read, and per-block
+ * reads from both compete in the parser's scoring.
  */
 public final class Ocr {
     private Ocr() {}
@@ -38,58 +46,170 @@ public final class Ocr {
         void onError(String message);
     }
 
-    private static TextRecognizer recognizer;
+    private static TextRecognizer chineseRecognizer;
+    private static TextRecognizer latinRecognizer;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static synchronized TextRecognizer recognizer() {
-        if (recognizer == null) {
-            recognizer = TextRecognition.getClient(
+    private static synchronized TextRecognizer chinese() {
+        if (chineseRecognizer == null) {
+            chineseRecognizer = TextRecognition.getClient(
                     new ChineseTextRecognizerOptions.Builder().build());
         }
-        return recognizer;
+        return chineseRecognizer;
     }
 
-    public static void recognizeTimetable(final Bitmap bitmap, final Callback cb) {
+    private static synchronized TextRecognizer latin() {
+        if (latinRecognizer == null) {
+            latinRecognizer = TextRecognition.getClient(
+                    new TextRecognizerOptions.Builder().build());
+        }
+        return latinRecognizer;
+    }
+
+    public static void recognizeTimetable(final Bitmap bitmap,
+                                          final Callback cb) {
         cb.onProgress("正在识别整张课表…");
-        recognizer().process(InputImage.fromBitmap(bitmap, 0))
+        final InputImage image = InputImage.fromBitmap(bitmap, 0);
+        chinese().process(image)
                 .addOnSuccessListener(new OnSuccessListener<Text>() {
-                    @Override public void onSuccess(final Text text) {
-                        new Thread(new Runnable() {
-                            @Override public void run() {
-                                try {
-                                    pipeline(bitmap, text, cb);
-                                } catch (Exception e) {
-                                    fail(cb, "识别失败：" + e.getMessage());
-                                }
-                            }
-                        }).start();
+                    @Override public void onSuccess(final Text zhText) {
+                        latin().process(image)
+                                .addOnSuccessListener(
+                                        new OnSuccessListener<Text>() {
+                                    @Override public void onSuccess(
+                                            Text enText) {
+                                        startPipeline(bitmap, zhText,
+                                                enText, cb);
+                                    }
+                                })
+                                .addOnFailureListener(
+                                        new OnFailureListener() {
+                                    @Override public void onFailure(
+                                            Exception e) {
+                                        startPipeline(bitmap, zhText,
+                                                null, cb);
+                                    }
+                                });
                     }
                 })
                 .addOnFailureListener(new OnFailureListener() {
                     @Override public void onFailure(Exception e) {
-                        cb.onError(e.getMessage() == null
-                                ? "识别失败，请换一张更清晰的图片试试"
-                                : e.getMessage());
+                        latin().process(image)
+                                .addOnSuccessListener(
+                                        new OnSuccessListener<Text>() {
+                                    @Override public void onSuccess(
+                                            Text enText) {
+                                        startPipeline(bitmap, null,
+                                                enText, cb);
+                                    }
+                                })
+                                .addOnFailureListener(
+                                        new OnFailureListener() {
+                                    @Override public void onFailure(
+                                            Exception e2) {
+                                        cb.onError("识别失败，请换一张更清晰"
+                                                + "的图片试试");
+                                    }
+                                });
                     }
                 });
     }
 
-    private static void pipeline(final Bitmap bitmap, Text text, final Callback cb) {
-        final List<TimetableParser.OcrLine> lines = new ArrayList<>();
-        final List<TimetableParser.OcrBlock> ocrBlocks = new ArrayList<>();
+    private static void startPipeline(final Bitmap bitmap,
+                                      final Text zhText,
+                                      final Text enText,
+                                      final Callback cb) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    pipeline(bitmap, zhText, enText, cb);
+                } catch (Exception e) {
+                    fail(cb, "识别失败：" + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private static List<TimetableParser.OcrLine> linesOf(Text text) {
+        List<TimetableParser.OcrLine> lines = new ArrayList<>();
+        if (text == null) return lines;
         for (Text.TextBlock tb : text.getTextBlocks()) {
-            TimetableParser.OcrBlock block = new TimetableParser.OcrBlock();
             for (Text.Line line : tb.getLines()) {
                 Rect r = line.getBoundingBox();
                 if (r == null) r = new Rect(0, 0, 0, 0);
-                TimetableParser.OcrLine l = new TimetableParser.OcrLine(
-                        line.getText(), r.left, r.top, r.right, r.bottom);
-                block.add(l);
-                lines.add(l);
+                lines.add(new TimetableParser.OcrLine(
+                        line.getText(), r.left, r.top, r.right, r.bottom));
             }
-            if (!block.lines.isEmpty()) ocrBlocks.add(block);
         }
-        final String raw = text.getText();
+        return lines;
+    }
+
+    /** Cleaner-read score for one line (garbage / mixed script). */
+    private static int lineScore(String t) {
+        int latin = 0, cjk = 0, garbage = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')) latin++;
+            else if (ch >= '\u4e00' && ch <= '\u9fa5') cjk++;
+            else if ("@-:/() '.".indexOf(ch) < 0
+                    && !Character.isWhitespace(ch)) garbage++;
+        }
+        int score = latin + cjk * 2 - garbage * 4;
+        // Han characters inside a mostly-Latin line (or vice versa)
+        // are the Chinese model's signature garble on English cells.
+        if (latin >= 4 && cjk > 0 && cjk <= latin) score -= cjk * 6;
+        return score;
+    }
+
+    /** Merge two recognizers' lines; overlapping lines keep cleaner. */
+    private static List<TimetableParser.OcrLine> mergeLines(
+            List<TimetableParser.OcrLine> a,
+            List<TimetableParser.OcrLine> b) {
+        List<TimetableParser.OcrLine> out = new ArrayList<>(a);
+        for (TimetableParser.OcrLine cand : b) {
+            int match = -1;
+            double bestIou = 0;
+            for (int i = 0; i < out.size(); i++) {
+                TimetableParser.OcrLine o = out.get(i);
+                int ix = Math.min(o.right, cand.right)
+                        - Math.max(o.left, cand.left);
+                int iy = Math.min(o.bottom, cand.bottom)
+                        - Math.max(o.top, cand.top);
+                if (ix <= 0 || iy <= 0) continue;
+                double inter = (double) ix * iy;
+                double union = (double) (o.right - o.left)
+                        * (o.bottom - o.top)
+                        + (double) (cand.right - cand.left)
+                        * (cand.bottom - cand.top) - inter;
+                double iou = union > 0 ? inter / union : 0;
+                if (iou > bestIou) { bestIou = iou; match = i; }
+            }
+            if (match >= 0 && bestIou > 0.35) {
+                if (lineScore(cand.text)
+                        > lineScore(out.get(match).text)) {
+                    out.set(match, cand);
+                }
+            } else {
+                out.add(cand);
+            }
+        }
+        return out;
+    }
+
+    private static void pipeline(final Bitmap bitmap, Text zhText,
+                                 Text enText, final Callback cb) {
+        final List<TimetableParser.OcrLine> lines = mergeLines(
+                linesOf(zhText), linesOf(enText));
+        final List<TimetableParser.OcrBlock> ocrBlocks = new ArrayList<>();
+        for (TimetableParser.OcrLine l : lines) {
+            TimetableParser.OcrBlock block =
+                    new TimetableParser.OcrBlock();
+            block.add(l);
+            ocrBlocks.add(block);
+        }
+        final String raw = (zhText != null ? zhText.getText() : "")
+                + (enText != null ? "\n" + enText.getText() : "");
         final int w = bitmap.getWidth(), h = bitmap.getHeight();
 
         progress(cb, "正在定位课程色块…");
@@ -142,26 +262,51 @@ public final class Ocr {
                 + blocks.size() + "）…");
         BlockDetector.Block b = blocks.get(index);
         int cw = Math.max(1, b.width()), ch = Math.max(1, b.height());
-        int[] crop = new int[cw * ch];
+        final int[] crop = new int[cw * ch];
         int w = bitmap.getWidth();
         for (int y = 0; y < ch; y++) {
             System.arraycopy(pixels, (b.top + y) * w + b.left, crop, y * cw, cw);
         }
-        CropPreprocess.Result pre = CropPreprocess.process(crop, cw, ch);
+        // Every preprocessing variant x both recognizers; the parser
+        // picks/merges the cleanest read. Latin variants 0-1 only
+        // (variant 2 luminance rarely helps English cells).
+        final List<String> variantTexts = new ArrayList<>();
+        ocrVariant(crop, cw, ch, 0, variantTexts, new Runnable() {
+            @Override public void run() {
+                blockTexts.set(index,
+                        TimetableParser.pickBestBlockText(variantTexts));
+                ocrBlockAt(bitmap, pixels, blocks, index + 1,
+                        blockTexts, done, cb);
+            }
+        });
+    }
+
+    // Steps 0..2: Chinese recognizer variants 0-2;
+    // steps 3..4: Latin recognizer variants 0-1.
+    private static void ocrVariant(final int[] crop, final int cw,
+                                   final int ch, final int step,
+                                   final List<String> out,
+                                   final Runnable done) {
+        if (step >= CropPreprocess.VARIANTS + 2) { done.run(); return; }
+        int variant = step < CropPreprocess.VARIANTS
+                ? step : step - CropPreprocess.VARIANTS;
+        TextRecognizer recognizer = step < CropPreprocess.VARIANTS
+                ? chinese() : latin();
+        CropPreprocess.Result pre =
+                CropPreprocess.processVariant(crop, cw, ch, variant);
         Bitmap cropBmp = Bitmap.createBitmap(pre.argb, pre.width, pre.height,
                 Bitmap.Config.ARGB_8888);
-        recognizer().process(InputImage.fromBitmap(cropBmp, 0))
+        recognizer.process(InputImage.fromBitmap(cropBmp, 0))
                 .addOnSuccessListener(new OnSuccessListener<Text>() {
                     @Override public void onSuccess(Text text) {
-                        blockTexts.set(index, text.getText());
-                        ocrBlockAt(bitmap, pixels, blocks, index + 1,
-                                blockTexts, done, cb);
+                        out.add(text.getText());
+                        ocrVariant(crop, cw, ch, step + 1, out, done);
                     }
                 })
                 .addOnFailureListener(new OnFailureListener() {
                     @Override public void onFailure(Exception e) {
-                        ocrBlockAt(bitmap, pixels, blocks, index + 1,
-                                blockTexts, done, cb);
+                        out.add("");
+                        ocrVariant(crop, cw, ch, step + 1, out, done);
                     }
                 });
     }

@@ -441,6 +441,173 @@ public class ParserTest {
         check("detector no exact duplicate blocks",
                 BlockDetector.detect(px1, dw, dh).size() == 1);
 
+
+        // --- v0.18 ML Kit noise: the user's Tuesday MATH stack read
+        // garbled on-device must still split into three courses with
+        // exact times, names and rooms.
+        Candidate tue1 = TimetableParser.parseBlockText(
+                "MATH 2O1O - E\nLecturc\n14：30 - 15：15\n"
+                + "Lee Shau Kcc Buildlng LT3");
+        check("mlkit tue lecture name", tue1.name.equals(
+                "MATH 2010-E Lecture"));
+        check("mlkit tue lecture time", tue1.startMin == 870
+                && tue1.endMin == 915);
+        check("mlkit tue lecture room", tue1.room.equals(
+                "Lee Shau Kee Building LT3"));
+        Candidate tue2 = TimetableParser.parseBlockText(
+                "math2010-etO1\nlnteractive Tutoria1\n15.30-16.15\n"
+                + "LeeShauKeeBuilding LT 3");
+        check("mlkit tue tutorial name", tue2.name.equals(
+                "MATH 2010-ET01 Interactive Tutorial"));
+        check("mlkit tue tutorial time", tue2.startMin == 930
+                && tue2.endMin == 975);
+        check("mlkit tue tutorial room", tue2.room.equals(
+                "Lee Shau Kee Building LT3"));
+        Candidate tue3 = TimetableParser.parseBlockText(
+                "M4TH 1030-F\nLecture\n16 : 30 - 18 : 1S\n"
+                + "Lady Shaw B1dg LT2");
+        check("mlkit tue math1030 name", tue3.name.equals(
+                "MATH 1030-F Lecture"));
+        check("mlkit tue math1030 time", tue3.startMin == 990
+                && tue3.endMin == 1095);
+        check("mlkit tue math1030 room", tue3.room.equals(
+                "Lady Shaw Bldg LT2"));
+
+        // Subject / room dictionary correction.
+        Candidate eltu = TimetableParser.parseBlockText(
+                "EITU 1001 - AFC1\nClasswork\n12:30 - 13:15\n"
+                + "Lee Shau Kee Building 301");
+        check("mlkit eltu subject fixed", eltu.name.equals(
+                "ELTU 1001-AFC1 Classwork"));
+        Candidate stat = TimetableParser.parseBlockText(
+                "STAT 2001-C\nLecture\n13:30-14:15\nScienee Centre L1");
+        check("mlkit science centre fixed",
+                stat.room.equals("Science Centre L1"));
+        Candidate yasu = TimetableParser.parseBlockText(
+                "MATH 1030-FT04\nInteractive Tutorial\n10:30-11:15\n"
+                + "Yasurnoto Int1 Acad Park LT6");
+        check("mlkit yasumoto fixed", yasu.room.equals(
+                "Yasumoto Intl Acad Park LT6"));
+        Candidate teach = TimetableParser.parseBlockText(
+                "DAI 1000-L06\nLecture\n08:30-09:20\n"
+                + "Teachlng D Buildlng 208");
+        check("mlkit teaching building fixed", teach.room.equals(
+                "Teaching D Building 208"));
+
+        // Variant voting: garbled read vs clean read vs partial read.
+        List<String> variants = new ArrayList<>();
+        variants.add("M@TH 2O1O ~~\nLccturc\n14:3O-15:15\nLee Shau Kcc");
+        variants.add("MATH 2010-E\nLecture\n14:30-15:15\n"
+                + "Lee Shau Kee Building LT3");
+        variants.add("MATH 2010-E\nLecture");
+        String picked = TimetableParser.pickBestBlockText(variants);
+        Candidate pickedC = TimetableParser.parseBlockText(picked);
+        check("variant voting picks clean read",
+                pickedC.name.equals("MATH 2010-E Lecture")
+                        && pickedC.startMin == 870
+                        && pickedC.room.equals(
+                                "Lee Shau Kee Building LT3"));
+        // Field merge: winner lacks room, another read supplies it.
+        List<String> variants2 = new ArrayList<>();
+        variants2.add("MATH 2010-E\nLecture\n14:30-15:15");
+        variants2.add("MATH 2010-E\nLecture\nLee Shau Kee Building LT3");
+        Candidate mergedC = TimetableParser.parseBlockText(
+                TimetableParser.pickBestBlockText(variants2));
+        check("variant field merge room+time",
+                mergedC.startMin == 870
+                        && mergedC.room.equals(
+                                "Lee Shau Kee Building LT3"));
+
+
+        // --- v0.18 device screenshot garble (ML Kit Chinese model
+        // reading the CUSIS English timetable on the user's phone).
+        Candidate g1 = TimetableParser.parseBlockText(
+                "ELTU1001AFC1ClasswprkLeeShauKaeBuilding301\n"
+                + "12:30-13:15");
+        check("device glued eltu name", g1.name.equals(
+                "ELTU 1001-AFC1 Classwork"));
+        check("device glued eltu room", g1.room.equals(
+                "Lee Shau Kee Building 301"));
+        Candidate g2 = TimetableParser.parseBlockText(
+                "$TAT 2001-C\nLocturg\n13:30-14:15\nScience CentreL1");
+        check("device $TAT stat name", g2.name.equals(
+                "STAT 2001-C Lecture"));
+        check("device science centreL1 room", g2.room.equals(
+                "Science Centre L1"));
+        Candidate g3 = TimetableParser.parseBlockText(
+                "HATH 010-ETO1\nInleracve Tulorial\n15:30-16:15\n"
+                + "Lee Sh恤u Kee Buikng LT3");
+        check("device HATH interactive name", g3.name.contains(
+                "Interactive Tutorial"));
+        check("device han-polluted room", g3.room.equals(
+                "Lee Shau Kee Building LT3"));
+        Candidate g4 = TimetableParser.parseBlockText(
+                "ATH 2010-E\nLeclure\nOB:30-10:15\nLady Shdw Bldg LTS");
+        check("device ATH math name", g4.name.equals(
+                "MATH 2010-E Lecture"));
+        check("device OB:30 time", g4.startMin == 510
+                && g4.endMin == 615);
+        check("device LTS room", g4.room.equals("Lady Shaw Bldg LT5"));
+        Candidate g5 = TimetableParser.parseBlockText(
+                "MATH 1030-FTO4\nIrtteractve Tutorial\n10:30-11:15\n"
+                + "Yagumo血 Intl Acad Perk LTG");
+        check("device FTO4 section", g5.name.equals(
+                "MATH 1030-FT04 Interactive Tutorial"));
+        check("device LTG room", g5.room.equals(
+                "Yasumoto Intl Acad Park LT6"));
+
+        // Header anchors: "Monday Jan 11" two-line CUSIS header and
+        // misread weekday names must anchor columns (not inferred).
+        List<BlockDetector.Block> hdrBlocks = new ArrayList<>();
+        hdrBlocks.add(new BlockDetector.Block(110, 300, 280, 500));
+        hdrBlocks.add(new BlockDetector.Block(290, 300, 460, 500));
+        hdrBlocks.add(new BlockDetector.Block(470, 300, 640, 500));
+        List<OcrLine> hdrLines = new ArrayList<>();
+        String[] dayHdrs = {"Monday Jan 11", "Tuesdav Jan 12",
+                "Wednesday Jan 13", "Thursday Jan 14",
+                "Friday Jan 15"};
+        for (int i = 0; i < dayHdrs.length; i++) {
+            int cx = 195 + i * 180;
+            hdrLines.add(new OcrLine(dayHdrs[i], cx - 70, 200,
+                    cx + 70, 235));
+        }
+        boolean[] hdrInf = new boolean[3];
+        int[] hdrWds = TimetableParser.inferWeekdays(
+                hdrBlocks, hdrLines, 1400, 1720, hdrInf);
+        check("device header weekdays anchored",
+                hdrWds[0] == 1 && hdrWds[1] == 2 && hdrWds[2] == 3
+                        && !hdrInf[0] && !hdrInf[1] && !hdrInf[2]);
+
+        // Merged tall block: three Tuesday MATH courses in one block
+        // text must split with their own explicit times (not one
+        // 14:30-18:15 span).
+        List<BlockDetector.Block> tueBlocks = new ArrayList<>();
+        tueBlocks.add(new BlockDetector.Block(290, 600, 460, 1400));
+        List<String> tueTexts = new ArrayList<>();
+        tueTexts.add("MATH 2010-E\nLecture\n14:30-15:15\n"
+                + "Lee Shau Kee Building LT3\n"
+                + "MATH 2010-ET01\nInteractive Tutorial\n"
+                + "15:30-16:15\nLee Shau Kee Building LT3\n"
+                + "MATH 1030-F\nLecture\n16:30-18:15\n"
+                + "Lady Shaw Bldg LT2");
+        List<Candidate> tue = TimetableParser.assemble(tueBlocks,
+                tueTexts, hdrLines, 1400, 1720);
+        check("device tue stack splits 3", tue.size() == 3);
+        check("device tue stack times", tue.size() == 3
+                && tue.get(0).startMin == 870 && tue.get(0).endMin == 915
+                && tue.get(1).startMin == 930 && tue.get(1).endMin == 975
+                && tue.get(2).startMin == 990
+                && tue.get(2).endMin == 1095);
+        check("device tue stack weekday", tue.size() == 3
+                && tue.get(0).weekday == 2 && !tue.get(0).weekdayInferred);
+
+        // Room tail "Bldg 402" must not become a phantom course.
+        Candidate g6 = TimetableParser.parseBlockText(
+                "ELTU 1001-AFC1\nClasswork\n08:30-10:15\n"
+                + "Wu Ho Man Yuen\nBldg 402");
+        check("device bldg402 stays room", g6.room.equals(
+                "Wu Ho Man Yuen Bldg 402"));
+
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " FAILURES");
         if (failures > 0) System.exit(1);
     }
