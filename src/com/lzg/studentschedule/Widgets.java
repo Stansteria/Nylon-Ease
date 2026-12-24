@@ -33,12 +33,14 @@ import java.util.List;
  *   TodoWidget      待办       2x2, opens tab 3
  *   TimetableWidget 课程表     2x4, scrollable list, prev/next day
  *
- * v0.9 frosted background: widget_bg is a translucent (~55%)
- * white gradient with a highlight stroke, tinted at runtime with
- * light purple blended toward the wallpaper dynamic colour
- * (values-v31 widget_frost = system_accent1_100). RemoteViews
- * cannot blur the wallpaper, so translucency + dynamic tint is
- * the approximation; past/finished items fade + strike through.
+ * Frosted background: widget_bg is a translucent (~55%) white
+ * gradient with a highlight stroke, tinted at runtime with a
+ * FIXED light purple (v0.16). The v0.9-v0.15 build blended in
+ * the wallpaper dynamic colour (system_accent1_100) at 55%
+ * weight, so a green wallpaper turned the widgets green; the
+ * tint is now locked to the purple family. RemoteViews cannot
+ * blur the wallpaper, so translucency is the approximation;
+ * past/finished items fade + strike through.
  *
  * RemoteViews notes: only LinearLayout/FrameLayout/TextView are used.
  * Coloured dots are "●" TextViews tinted at runtime (per-course colour),
@@ -246,32 +248,24 @@ public final class Widgets {
         if (hasPlus) rv.setOnClickPendingIntent(R.id.widget_plus, openApp(ctx, tab, baseCode + 1));
     }
 
-    /** Frosted tint: light purple blended toward the wallpaper
-     *  dynamic colour (widget_frost resolves to system_accent1_100
-     *  on Android 12+, plain light purple below). The background
-     *  drawable itself is ~55% alpha white, so the tinted result
-     *  stays translucent and shifts hue with the wallpaper. */
+    /** Frosted tint: FIXED light purple (v0.16). Do NOT blend in
+     *  the wallpaper dynamic colour here: v0.9-v0.15 mixed
+     *  system_accent1_100 at 55% weight, so a green wallpaper
+     *  made every widget background green. The drawable itself is
+     *  ~55% alpha white, so this tint keeps the frosted
+     *  translucent light-purple look on any wallpaper. */
+    private static final int FROST_TINT = 0xFFE8E0F8;
+
     private static void applyFrost(RemoteViews rv, Context ctx) {
         try {
-            int dynamic = ctx.getColor(R.color.widget_frost);
-            int lightPurple = 0xFFE8E0F8;
-            int blended = blend(dynamic, lightPurple, 0.45f);
             if (Build.VERSION.SDK_INT >= 31) {
                 rv.setColorStateList(R.id.widget_root,
                         "setBackgroundTintList",
-                        ColorStateList.valueOf(blended));
+                        ColorStateList.valueOf(FROST_TINT));
             }
         } catch (Exception ignored) {
             // Tint is best-effort; the translucent drawable remains.
         }
-    }
-
-    private static int blend(int a, int b, float fb) {
-        float fa = 1f - fb;
-        return Color.rgb(
-                Math.round(Color.red(a) * fa + Color.red(b) * fb),
-                Math.round(Color.green(a) * fa + Color.green(b) * fb),
-                Math.round(Color.blue(a) * fa + Color.blue(b) * fb));
     }
 
     /** Fade + strike through a finished/past item's title. */

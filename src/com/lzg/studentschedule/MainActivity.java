@@ -441,6 +441,15 @@ public class MainActivity extends Activity {
         return wPx / dm.density;
     }
 
+    /** Window height in dp (root view once laid out, else metrics). */
+    private float windowHeightDp() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        int hPx = rootView != null && rootView.getHeight() > 0
+                ? rootView.getHeight() : dm.heightPixels;
+        return hPx / dm.density;
+    }
+
     private boolean isLandscape() {
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
@@ -466,7 +475,9 @@ public class MainActivity extends Activity {
     private static final class WeekGeom {
         int gutterW, colW, visibleDays;
         float nameSp, metaSp, headSp, dateSp, timeSp, blockPadDp;
+        float pxPerMin;      // vertical scale, height-adaptive (v0.16)
         boolean landscape;
+        boolean compact;     // short rows: tighter block text
     }
 
     private WeekGeom weekGeom() {
@@ -497,6 +508,31 @@ public class MainActivity extends Activity {
             g.nameSp = 10.5f; g.metaSp = 9f; g.headSp = 11f;
             g.dateSp = 13f; g.timeSp = 9.5f; g.blockPadDp = 3f;
         }
+        // v0.16 row-height compression: the old fixed 1.12dp/min
+        // portrait scale made the 06:00-24:00 grid ~1210dp tall,
+        // so a phone showed barely half the day. Now the vertical
+        // scale is derived from the viewport height (minus page
+        // chrome: header, date row, floating bottom bar) so the
+        // whole 18h axis fits on, or nearly on, one screen:
+        //   800dp phone portrait -> ~0.46dp/min, grid ~497dp,
+        //     2h row ~55dp (was ~134dp), ~90% visible at once
+        //   932dp tall phone     -> ~0.56dp/min, grid ~600dp
+        //   tablet portrait      -> capped 0.88dp/min
+        //   phone landscape      -> floor 0.38dp/min, grid ~410dp
+        // Floors keep an 80-minute block >= ~34dp so its title
+        // stays readable; block text compacts when rows are short.
+        float heightDp = windowHeightDp();
+        float chromeDp = g.landscape ? 235f : 330f;
+        float dpPerMin = (heightDp - chromeDp) / (18f * 60f);
+        float lo = g.landscape ? 0.38f : 0.46f;
+        float hi = g.landscape ? 0.75f : 0.88f;
+        dpPerMin = Math.max(lo, Math.min(hi, dpPerMin));
+        g.pxPerMin = Ui.dp(this, dpPerMin);
+        g.compact = dpPerMin < 0.62f;
+        if (g.compact) {
+            g.nameSp = Math.max(10f, g.nameSp - 0.5f);
+            g.metaSp = Math.max(8.5f, g.metaSp - 0.5f);
+        }
         return g;
     }
 
@@ -512,7 +548,9 @@ public class MainActivity extends Activity {
         int pad = Ui.dpi(this, pagePadDp());
         // Landscape phones are short: less top/bottom padding so
         // content fills the height too (v0.15).
-        page.setPadding(pad, Ui.dpi(this, isLandscape() ? 40 : 64),
+        boolean gridPage = tab == TAB_TABLE || tab == TAB_EVENTS;
+        page.setPadding(pad, Ui.dpi(this, isLandscape() ? 36
+                        : gridPage ? 48 : 64),
                 pad, Ui.dpi(this, isLandscape() ? 116 : 140));
         scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
         content.removeAllViews();
@@ -1069,7 +1107,7 @@ public class MainActivity extends Activity {
                     @Override public void onClick(View v) { editCourse(null, null); }
                 }));
         TextView importBtn = Ui.ghostButton(this, "图片识别导入课表", Theme.PURPLE);
-        Ui.margins(importBtn, this, 0, 14, 0, 0);
+        Ui.margins(importBtn, this, 0, 10, 0, 0);
         importBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { pickImage(); }
         });
@@ -1084,7 +1122,7 @@ public class MainActivity extends Activity {
         boolean landscape = geom.landscape;
         int gutterW = geom.gutterW;
         int colW = geom.colW;
-        float pxPerMin = Ui.dp(this, landscape ? 0.95f : 1.12f);
+        float pxPerMin = geom.pxPerMin; // v0.16 height-adaptive
 
         // Fixed axis 06:00-24:00 every day (v0.10); courses outside
         // are clamped to the edge when drawn.
@@ -1105,7 +1143,7 @@ public class MainActivity extends Activity {
                 (monday.get(Calendar.MONTH) + 1) + "月", geom.headSp,
                 Theme.INK_SECONDARY, true);
         monthLab.setGravity(Gravity.CENTER);
-        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 54)));
+        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 46)));
         String[] wdShort = {"", "一", "二", "三", "四", "五", "六", "日"};
         for (int wd = 1; wd <= 7; wd++) {
             Calendar d = (Calendar) monday.clone();
@@ -1131,7 +1169,7 @@ public class MainActivity extends Activity {
             dnWrap.setGravity(Gravity.CENTER);
             dnWrap.addView(dn, Ui.lp(-2, -2));
             cell.addView(dnWrap, Ui.lp(-1, -2));
-            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 54)));
+            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 46)));
         }
         gridWrap.addView(headRow);
 
@@ -1207,21 +1245,26 @@ public class MainActivity extends Activity {
             block.setBackground(Ui.glassTint(this, 14, colors[0],
                     Color.argb(190, Color.red(colors[1]),
                             Color.green(colors[1]), Color.blue(colors[1]))));
-            block.setPadding(Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6),
-                    Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6));
+            block.setPadding(Ui.dpi(this, geom.blockPadDp),
+                    Ui.dpi(this, geom.compact ? 3 : 6),
+                    Ui.dpi(this, geom.blockPadDp),
+                    Ui.dpi(this, geom.compact ? 3 : 6));
             TextView nm = Ui.text(this, c.name, geom.nameSp, colors[1], true);
-            nm.setMaxLines(3);
+            nm.setMaxLines(geom.compact ? 2 : 3);
             nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
             block.addView(nm);
             String meta = Db.fmtMin(c.startMin) + "-" + Db.fmtMin(c.endMin);
-            if (!c.room.isEmpty()) meta += "\n" + c.room;
+            if (!c.room.isEmpty()
+                    && (!geom.compact || c.endMin - c.startMin >= 100)) {
+                meta += "\n" + c.room;
+            }
             TextView mt = Ui.text(this, meta, geom.metaSp, colors[1], false);
-            mt.setMaxLines(3);
+            mt.setMaxLines(geom.compact ? 2 : 3);
             block.addView(mt);
             int cStart = Math.max(dayStart, Math.min(dayEnd - 30, c.startMin));
             int cEnd = Math.max(cStart + 30, Math.min(dayEnd, c.endMin));
             int top = Math.round((cStart - dayStart) * pxPerMin);
-            int height = Math.max(Ui.dpi(this, 52),
+            int height = Math.max(Ui.dpi(this, geom.compact ? 34 : 52),
                     Math.round((cEnd - cStart) * pxPerMin) - Ui.dpi(this, 4));
             int[] laneInfo = lanes.get(c);
             int lane = laneInfo == null ? 0 : laneInfo[0];
@@ -1256,7 +1299,7 @@ public class MainActivity extends Activity {
                 gridH + Ui.dpi(this, 30)));
         hscroll.addView(gridWrap);
         // Clear breathing room between the date row and the grid.
-        Ui.margins(hscroll, this, 0, 26, 0, 0);
+        Ui.margins(hscroll, this, 0, 12, 0, 0);
         page.addView(hscroll);
 
         if (all.isEmpty()) {
@@ -1328,7 +1371,7 @@ public class MainActivity extends Activity {
         boolean landscape = geom.landscape;
         int gutterW = geom.gutterW;
         int colW = geom.colW;
-        float pxPerMin = Ui.dp(this, landscape ? 0.95f : 1.12f);
+        float pxPerMin = geom.pxPerMin; // v0.16 height-adaptive
 
         // Fixed axis 06:00-24:00 every day (v0.10).
         int dayStart = 6 * 60, dayEnd = 24 * 60;
@@ -1338,7 +1381,7 @@ public class MainActivity extends Activity {
         final HorizontalScrollView hscroll = new HorizontalScrollView(this);
         hscroll.setHorizontalScrollBarEnabled(false);
         LinearLayout locateRow = Ui.row(this);
-        Ui.margins(locateRow, this, 0, 14, 0, 0);
+        Ui.margins(locateRow, this, 0, 10, 0, 0);
         TextView hint = Ui.text(this, "本周一至周日 · 长按空白处添加日程",
                 13, Theme.INK_SECONDARY, false);
         locateRow.addView(hint, Ui.lp(0, -2, 1));
@@ -1361,7 +1404,7 @@ public class MainActivity extends Activity {
                 (monday.get(Calendar.MONTH) + 1) + "月", geom.headSp,
                 Theme.INK_SECONDARY, true);
         monthLab.setGravity(Gravity.CENTER);
-        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 54)));
+        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 46)));
         String[] wdShort = {"", "一", "二", "三", "四", "五", "六", "日"};
         for (int wd = 1; wd <= 7; wd++) {
             LinearLayout cell = Ui.column(this);
@@ -1389,7 +1432,7 @@ public class MainActivity extends Activity {
             dnWrap.setGravity(Gravity.CENTER);
             dnWrap.addView(dn, Ui.lp(-2, -2));
             cell.addView(dnWrap, Ui.lp(-1, -2));
-            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 54)));
+            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 46)));
         }
         gridWrap.addView(headRow);
 
@@ -1540,22 +1583,27 @@ public class MainActivity extends Activity {
                         Color.argb(190, Color.red(colors[1]),
                                 Color.green(colors[1]),
                                 Color.blue(colors[1]))));
-                block.setPadding(Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6),
-                        Ui.dpi(this, geom.blockPadDp), Ui.dpi(this, 6));
+                block.setPadding(Ui.dpi(this, geom.blockPadDp),
+                        Ui.dpi(this, geom.compact ? 3 : 6),
+                        Ui.dpi(this, geom.blockPadDp),
+                        Ui.dpi(this, geom.compact ? 3 : 6));
                 TextView nm = Ui.text(this, e.title, geom.nameSp, colors[1], true);
-                nm.setMaxLines(3);
+                nm.setMaxLines(geom.compact ? 2 : 3);
                 nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 block.addView(nm);
                 String meta = Db.fmtMin(e.startMin) + "-" + Db.fmtMin(end);
-                if (!e.place.isEmpty()) meta += "\n" + e.place;
+                if (!e.place.isEmpty()
+                        && (!geom.compact || end - e.startMin >= 100)) {
+                    meta += "\n" + e.place;
+                }
                 TextView mt = Ui.text(this, meta, geom.metaSp, colors[1], false);
-                mt.setMaxLines(3);
+                mt.setMaxLines(geom.compact ? 2 : 3);
                 block.addView(mt);
                 int eStart = Math.max(dayStart,
                         Math.min(dayEnd - 30, e.startMin));
                 int eEnd = Math.max(eStart + 30, Math.min(dayEnd, end));
                 int top = Math.round((eStart - dayStart) * pxPerMin);
-                int height = Math.max(Ui.dpi(this, 52),
+                int height = Math.max(Ui.dpi(this, geom.compact ? 34 : 52),
                         Math.round((eEnd - eStart) * pxPerMin)
                                 - Ui.dpi(this, 4));
                 int[] laneInfo = lanes.get(e);
