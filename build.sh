@@ -13,7 +13,7 @@ BT="$ANDROID_HOME/build-tools/34.0.0"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 export PATH="$JAVA_HOME/bin:$BT:$ANDROID_HOME/platform-tools:$PATH"
 
-OUT="nylon-ease-0.16-beta-debug.apk"
+OUT="nylon-ease-0.17-beta-debug.apk"
 rm -rf build
 mkdir -p build/gen build/classes build/dex build/aar build/res-compiled
 
@@ -55,7 +55,7 @@ aapt2 link -o build/unsigned.apk \
   --java build/gen \
   --extra-packages "$EXTRA_PACKAGES" \
   --min-sdk-version 34 --target-sdk-version 34 \
-  --version-code 16 --version-name '0.16(beta)' \
+  --version-code 17 --version-name '0.17(beta)' \
   "${RES_ZIPS[@]}"
 
 # --- compile app sources against library classes ---

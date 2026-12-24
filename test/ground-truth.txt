@@ -64,3 +64,19 @@ cuhksz-sis-fullscreen | MAT1001 | 4 | 15:30 | 17:20 | ComplexC301
 cuhksz-sis-fullscreen | DDA1000 | 5 | 13:30 | 14:20 | CBuilding302
 cuhksz-sis-fullscreen | CEC1000 | 5 | 14:30 | 17:20 | ComplexC303
 cuhksz-sis-fullscreen | MAT1001 | 5 | 19:00 | 20:20 | CBuilding106
+# CUHK CUSIS mobile-browser screenshot: status bar + browser bar noise,
+# Mon-Sun header with dates, same-colour green cells touching each
+# other, and a "Meeting Information not available" table below the
+# grid (PHED 1000 / STAT 2001-CT01, no meeting time) that must not
+# become courses. Optional 7th column = course type that must appear
+# in the candidate name (Lecture/Tutorial/Classwork stay separate).
+cusis-week | ELTU1001AFC1 | 1 | 12:30 | 13:15 | LeeShauKeeBuilding301 | Classwork
+cusis-week | MATH2010E | 2 | 14:30 | 15:15 | LeeShauKeeBuildingLT3 | Lecture
+cusis-week | MATH2010ET01 | 2 | 15:30 | 16:15 | LeeShauKeeBuildingLT3 | Interactive Tutorial
+cusis-week | MATH1030F | 2 | 16:30 | 18:15 | LadyShawBldgLT2 | Lecture
+cusis-week | ELTU1001AFC1 | 3 | 08:30 | 10:15 | WuHoManYuenBldg402 | Classwork
+cusis-week | STAT2001C | 3 | 16:30 | 18:15 | ScienceCentreL1 | Lecture
+cusis-week | MATH2010E | 4 | 08:30 | 10:15 | LadyShawBldgLT5 | Lecture
+cusis-week | MATH1030FT04 | 4 | 10:30 | 11:15 | YasumotoIntlAcadParkLT6 | Interactive Tutorial
+cusis-week | MATH1030F | 4 | 11:30 | 12:15 | YasumotoIntlAcadParkLT6 | Lecture
+cusis-week | STAT2001C | 4 | 13:30 | 14:15 | ScienceCentreL1 | Lecture

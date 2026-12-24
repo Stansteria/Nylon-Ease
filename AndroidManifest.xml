@@ -130,12 +130,25 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Icon calibration triggers (v0.17 tablet hardening):
+             boundary alarm + boot (incl. locked/direct-boot, so the
+             icon is right before first unlock) + unlock
+             (USER_PRESENT) + clock/timezone/date changes + overlay
+             install. USER_PRESENT is also registered dynamically in
+             MainActivity in case an OEM build does not deliver it
+             to manifest receivers. directBootAware is safe here:
+             IconSwitcher only touches PackageManager/AlarmManager,
+             never credential-encrypted storage. -->
         <receiver
             android:name=".IconSwitchReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:directBootAware="true">
             <intent-filter>
                 <action android:name="com.lzg.studentschedule.ICON_SWITCH" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.USER_PRESENT" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

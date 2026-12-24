@@ -5,12 +5,22 @@ import android.content.Context;
 import android.content.Intent;
 
 /**
- * Receives the period-boundary alarm plus boot / clock / timezone /
- * package-replaced broadcasts, then re-applies the time-of-day icon
- * and re-arms the next boundary alarm.
+ * Receives the period-boundary alarm plus boot / unlock / clock /
+ * timezone / package-replaced broadcasts, then re-applies the
+ * time-of-day icon and re-arms the next boundary alarm.
+ *
+ * v0.17: system triggers force a re-arm (an OEM battery saver may
+ * have cancelled the alarms; the static armed-boundary cache in
+ * IconSwitcher must not veto re-arming after boot/unlock/clock
+ * changes). The plain boundary alarm does not force, so the +2min
+ * / +15min backups stay cheap no-ops when the icon is already
+ * right.
  */
 public final class IconSwitchReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context ctx, Intent intent) {
-        IconSwitcher.applyAndSchedule(ctx);
+        String action = intent == null ? null : intent.getAction();
+        boolean systemTrigger = action != null
+                && !"com.lzg.studentschedule.ICON_SWITCH".equals(action);
+        IconSwitcher.applyAndSchedule(ctx, systemTrigger);
     }
 }

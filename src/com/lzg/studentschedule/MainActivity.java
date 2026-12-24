@@ -80,11 +80,39 @@ public class MainActivity extends Activity {
     private final Handler undoHandler = new Handler(Looper.getMainLooper());
     private final Handler ticker = new Handler(Looper.getMainLooper());
     private Runnable tickRunnable;
+    // Events page week/month mode (v0.17). Mode persists in prefs;
+    // displayed month + selected day are session state.
+    private boolean eventsMonthMode;
+    private int monthYear = -1, monthMonth = -1; // month 0-based
+    private String monthSelectedDate = "";
+    private LinearLayout monthBox;
+    // Dynamic unlock/clock receiver for icon calibration (v0.17):
+    // belt-and-braces alongside the manifest receiver, in case an
+    // OEM build does not deliver USER_PRESENT to manifest receivers.
+    private android.content.BroadcastReceiver iconCalibReceiver;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         db = Db.get(this);
         IconSwitcher.applyAndSchedule(this);
+        eventsMonthMode = getSharedPreferences("ui", MODE_PRIVATE)
+                .getBoolean("events_month_mode", false);
+        iconCalibReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context c,
+                                            Intent i) {
+                IconSwitcher.applyAndSchedule(c, true);
+            }
+        };
+        android.content.IntentFilter iconFilter =
+                new android.content.IntentFilter();
+        iconFilter.addAction(Intent.ACTION_USER_PRESENT);
+        iconFilter.addAction(Intent.ACTION_TIME_CHANGED);
+        iconFilter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        iconFilter.addAction(Intent.ACTION_DATE_CHANGED);
+        try {
+            registerReceiver(iconCalibReceiver, iconFilter);
+        } catch (Exception ignored) {
+        }
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         // v0.15: extend into the display-cutout area on the short
@@ -159,6 +187,11 @@ public class MainActivity extends Activity {
                 // the countdown chip text updates in place; a full
                 // rebuild happens only when the current/next course
                 // identity actually changes.
+                // v0.17: while foregrounded, calibrate the launcher
+                // icon once a minute (PM read only; writes solely
+                // on period mismatch) so a boundary crossed with
+                // the app open still flips the desktop icon.
+                IconSwitcher.applyAndSchedule(MainActivity.this);
                 if (currentTab == TAB_TODAY) {
                     String sig = todaySignature();
                     if (!sig.equals(todaySignature)) {
@@ -184,6 +217,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         ticker.removeCallbacks(tickRunnable);
+        if (iconCalibReceiver != null) {
+            try { unregisterReceiver(iconCalibReceiver); }
+            catch (Exception ignored) { }
+            iconCalibReceiver = null;
+        }
         super.onDestroy();
     }
 
@@ -1333,12 +1371,26 @@ public class MainActivity extends Activity {
                 + monday.get(Calendar.DAY_OF_MONTH) + "日 - "
                 + (sunday.get(Calendar.MONTH) + 1) + "月"
                 + sunday.get(Calendar.DAY_OF_MONTH) + "日";
-        page.addView(header("日程", "本周 " + range, "＋ 添加",
+        final String fTodayStr = todayStr;
+        page.addView(header("日程",
+                eventsMonthMode ? "月视图 · 点日期看当天，长按添加"
+                        : "本周 " + range,
+                "＋ 添加",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        editEvent(null, todayStr);
+                        // Month mode: add defaults to the selected day.
+                        editEvent(null, eventsMonthMode
+                                && !monthSelectedDate.isEmpty()
+                                ? monthSelectedDate : fTodayStr);
                     }
                 }));
+        page.addView(eventsModeToggle());
+        if (eventsMonthMode) {
+            monthBox = Ui.column(this);
+            page.addView(monthBox);
+            buildMonthContent(monthBox);
+            return;
+        }
 
         // This week's events, split per weekday.
         String[] dateStrs = new String[8];
@@ -1835,6 +1887,490 @@ public class MainActivity extends Activity {
         tip.setGravity(Gravity.CENTER);
         Ui.margins(tip, this, 0, 12, 0, 0);
         page.addView(tip);
+    }
+
+    // ---------- events month view (v0.17) ----------
+    // Light-purple take on the reference month calendar: year/month
+    // title + prev/next/today, Mon-Sun columns, date cells with
+    // event colour bars (max 2, 3 on wide screens, then "+N"),
+    // today highlighted, other-month days dimmed, holidays labelled.
+    // Tap a date -> that day's list below; long-press a date -> add
+    // an event on it; swipe left/right on the grid -> change month.
+    // Week view above is unchanged (this-week grid, long-press
+    // blank space to add). The Nylon peek overlay is scheduled by
+    // showPage for the whole events tab, so it shows in both modes.
+
+    /** Week/month capsule toggle under the events header. */
+    private View eventsModeToggle() {
+        LinearLayout bar = Ui.row(this);
+        bar.setBackground(Ui.pill(this, Theme.GLASS_STRONG));
+        bar.setElevation(0f);
+        int p = Ui.dpi(this, 4);
+        bar.setPadding(p, p, p, p);
+        Ui.margins(bar, this, 0, 14, 0, 0);
+        String[] labels = {"周视图", "月视图"};
+        for (int i = 0; i < 2; i++) {
+            final boolean month = i == 1;
+            boolean selected = eventsMonthMode == month;
+            TextView t = Ui.text(this, labels[i], 15,
+                    selected ? Color.WHITE : Theme.INK_SECONDARY, true);
+            t.setGravity(Gravity.CENTER);
+            t.setElevation(0f);
+            if (selected) {
+                t.setBackground(Ui.pill(this, Theme.PURPLE));
+            }
+            t.setPadding(0, Ui.dpi(this, 9), 0, Ui.dpi(this, 9));
+            Glass.applyPressFeedback(t);
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (eventsMonthMode == month) return;
+                    vibrate(16, 90);
+                    eventsMonthMode = month;
+                    getSharedPreferences("ui", MODE_PRIVATE).edit()
+                            .putBoolean("events_month_mode", month)
+                            .apply();
+                    showPage(TAB_EVENTS, false);
+                }
+            });
+            bar.addView(t, Ui.lp(0, -2, 1));
+        }
+        return bar;
+    }
+
+    /** Holiday label for a date, or "" (fixed dates + 2026/2027 lunar). */
+    private static String holidayName(int year, int month0, int day) {
+        // Lunar-calendar holidays: known dates for 2026-2027 only;
+        // beyond that the fixed-date ones below still show.
+        String key = String.format("%04d-%02d-%02d", year, month0 + 1, day);
+        if (key.equals("2026-02-16") || key.equals("2027-02-05")) return "除夕";
+        if (key.equals("2026-02-17") || key.equals("2027-02-06")) return "春节";
+        if (key.equals("2026-03-03") || key.equals("2027-02-20")) return "元宵节";
+        if (key.equals("2026-04-05") || key.equals("2027-04-05")) return "清明节";
+        if (key.equals("2026-06-19") || key.equals("2027-06-09")) return "端午节";
+        if (key.equals("2026-09-25") || key.equals("2027-09-15")) return "中秋节";
+        switch ((month0 + 1) * 100 + day) {
+            case 101: return "元旦";
+            case 214: return "情人节";
+            case 308: return "妇女节";
+            case 501: return "劳动节";
+            case 601: return "儿童节";
+            case 910: return "教师节";
+            case 1001: return "国庆节";
+            case 1224: return "平安夜";
+            case 1225: return "圣诞节";
+            case 1231: return "跨年夜";
+            default: return "";
+        }
+    }
+
+    private void shiftMonth(int delta) {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.YEAR, monthYear);
+        c.set(Calendar.MONTH, monthMonth);
+        c.set(Calendar.DAY_OF_MONTH, 1);
+        c.add(Calendar.MONTH, delta);
+        monthYear = c.get(Calendar.YEAR);
+        monthMonth = c.get(Calendar.MONTH);
+        // Keep the selection inside the displayed month, same
+        // day-of-month clamped to the month length.
+        int selDay = 1;
+        try {
+            selDay = Integer.parseInt(monthSelectedDate.substring(8, 10));
+        } catch (Exception ignored) {
+        }
+        int maxDay = c.getActualMaximum(Calendar.DAY_OF_MONTH);
+        c.set(Calendar.DAY_OF_MONTH, Math.min(selDay, maxDay));
+        monthSelectedDate = Db.fmtDate(c);
+        if (monthBox != null) buildMonthContent(monthBox);
+    }
+
+    private void buildMonthContent(LinearLayout box) {
+        box.removeAllViews();
+        Calendar now = Calendar.getInstance();
+        String todayStr = Db.fmtDate(now);
+        if (monthYear < 0) {
+            monthYear = now.get(Calendar.YEAR);
+            monthMonth = now.get(Calendar.MONTH);
+        }
+        if (monthSelectedDate.isEmpty()) monthSelectedDate = todayStr;
+
+        // Events grouped by date (Db returns date/start order;
+        // all-day first within a day for the bars and the list).
+        java.util.Map<String, List<Db.Event>> byDate =
+                new java.util.HashMap<>();
+        int monthCount = 0;
+        String monthPrefix = String.format("%04d-%02d-",
+                monthYear, monthMonth + 1);
+        for (Db.Event e : db.events()) {
+            List<Db.Event> day = byDate.get(e.date);
+            if (day == null) {
+                day = new ArrayList<>();
+                byDate.put(e.date, day);
+            }
+            day.add(e);
+            if (e.date.startsWith(monthPrefix)) monthCount++;
+        }
+        for (List<Db.Event> day : byDate.values()) {
+            java.util.Collections.sort(day,
+                    new java.util.Comparator<Db.Event>() {
+                        @Override public int compare(Db.Event x, Db.Event y) {
+                            int xs = x.startMin < 0 ? -1 : x.startMin;
+                            int ys = y.startMin < 0 ? -1 : y.startMin;
+                            return Integer.compare(xs, ys);
+                        }
+                    });
+        }
+
+        float widthDp = windowWidthDp();
+        boolean wide = widthDp >= 600f;
+        boolean landscape = isLandscape();
+        // Cell height / bar count adapt: tablet & wide screens get
+        // taller cells with 3 bars; phones 2 bars + "+N".
+        int cellHDp = wide ? 112 : landscape ? 70 : 94;
+        int maxBars = wide ? 3 : 2;
+        float dateSp = wide ? 17f : widthDp < 380f ? 14f : 15.5f;
+        float barSp = wide ? 11f : 9.5f;
+        float holidaySp = wide ? 10.5f : 9f;
+
+        // --- month navigation row ---
+        LinearLayout nav = Ui.row(this);
+        Ui.margins(nav, this, 0, 16, 0, 0);
+        nav.addView(monthNavButton("‹", new View.OnClickListener() {
+            @Override public void onClick(View v) { shiftMonth(-1); }
+        }), Ui.lp(-2, -2));
+        LinearLayout titles = Ui.column(this);
+        titles.setGravity(Gravity.CENTER);
+        TextView title = Ui.text(this,
+                monthYear + "年" + (monthMonth + 1) + "月",
+                wide ? 28 : 24, Theme.INK, true);
+        title.setGravity(Gravity.CENTER);
+        titles.addView(title);
+        TextView sub = Ui.text(this, "本月 " + monthCount + " 个日程"
+                + " · 左右滑切换月份", 12, Theme.INK_TERTIARY, false);
+        sub.setGravity(Gravity.CENTER);
+        titles.addView(sub);
+        nav.addView(titles, Ui.lp(0, -2, 1));
+        boolean showingTodayMonth = monthYear == now.get(Calendar.YEAR)
+                && monthMonth == now.get(Calendar.MONTH);
+        if (!showingTodayMonth || !todayStr.equals(monthSelectedDate)) {
+            nav.addView(monthNavButton("今天", new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    Calendar t = Calendar.getInstance();
+                    monthYear = t.get(Calendar.YEAR);
+                    monthMonth = t.get(Calendar.MONTH);
+                    monthSelectedDate = Db.fmtDate(t);
+                    if (monthBox != null) buildMonthContent(monthBox);
+                }
+            }), Ui.lp(-2, -2));
+            View gap = new View(this);
+            nav.addView(gap, Ui.lp(Ui.dpi(this, 8), 1));
+        }
+        nav.addView(monthNavButton("›", new View.OnClickListener() {
+            @Override public void onClick(View v) { shiftMonth(1); }
+        }), Ui.lp(-2, -2));
+        box.addView(nav);
+
+        // --- weekday header (Mon-Sun) ---
+        LinearLayout head = Ui.row(this);
+        Ui.margins(head, this, 0, 12, 0, 0);
+        String[] wdShort = {"一", "二", "三", "四", "五", "六", "日"};
+        for (int i = 0; i < 7; i++) {
+            TextView w = Ui.text(this, wdShort[i], wide ? 14 : 13,
+                    i >= 5 ? Theme.ACCENT_PINK : Theme.INK_SECONDARY, true);
+            w.setGravity(Gravity.CENTER);
+            head.addView(w, Ui.lp(0, -2, 1));
+        }
+        box.addView(head);
+
+        // --- 6x7 date grid, swipe to change month ---
+        Calendar first = Calendar.getInstance();
+        first.set(Calendar.YEAR, monthYear);
+        first.set(Calendar.MONTH, monthMonth);
+        first.set(Calendar.DAY_OF_MONTH, 1);
+        Calendar cellDate = (Calendar) first.clone();
+        cellDate.add(Calendar.DAY_OF_YEAR, -(Db.weekdayOf(first) - 1));
+
+        final float[] swipeDown = new float[2];
+        final boolean[] swiping = {false};
+        FrameLayout gridFrame = new FrameLayout(this) {
+            @Override public boolean onInterceptTouchEvent(
+                    android.view.MotionEvent ev) {
+                if (ev.getActionMasked()
+                        == android.view.MotionEvent.ACTION_DOWN) {
+                    swipeDown[0] = ev.getX();
+                    swipeDown[1] = ev.getY();
+                    swiping[0] = false;
+                } else if (ev.getActionMasked()
+                        == android.view.MotionEvent.ACTION_MOVE) {
+                    float dx = ev.getX() - swipeDown[0];
+                    float dy = ev.getY() - swipeDown[1];
+                    if (Math.abs(dx) > Ui.dp(MainActivity.this, 36)
+                            && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                        swiping[0] = true;
+                        return true; // claim horizontal swipe
+                    }
+                }
+                return false;
+            }
+            @Override public boolean onTouchEvent(
+                    android.view.MotionEvent ev) {
+                if (ev.getActionMasked()
+                        == android.view.MotionEvent.ACTION_UP
+                        && swiping[0]) {
+                    float dx = ev.getX() - swipeDown[0];
+                    swiping[0] = false;
+                    if (dx < -Ui.dp(MainActivity.this, 48)) {
+                        vibrate(12, 70);
+                        shiftMonth(1);
+                    } else if (dx > Ui.dp(MainActivity.this, 48)) {
+                        vibrate(12, 70);
+                        shiftMonth(-1);
+                    }
+                    return true;
+                }
+                return swiping[0];
+            }
+        };
+        LinearLayout grid = Ui.column(this);
+        Ui.margins(grid, this, 0, 6, 0, 0);
+        for (int row = 0; row < 6; row++) {
+            LinearLayout rowView = Ui.row(this);
+            rowView.setGravity(Gravity.TOP);
+            for (int col = 0; col < 7; col++) {
+                final Calendar d = (Calendar) cellDate.clone();
+                final String dateStr = Db.fmtDate(d);
+                boolean inMonth = d.get(Calendar.MONTH) == monthMonth;
+                boolean isToday = dateStr.equals(todayStr);
+                boolean isSelected = dateStr.equals(monthSelectedDate);
+                String holiday = holidayName(d.get(Calendar.YEAR),
+                        d.get(Calendar.MONTH),
+                        d.get(Calendar.DAY_OF_MONTH));
+                List<Db.Event> dayEvents = byDate.get(dateStr);
+                if (dayEvents == null) dayEvents = new ArrayList<>();
+
+                LinearLayout cell = Ui.column(this);
+                cell.setElevation(0f);
+                int cp = Ui.dpi(this, wide ? 6 : 4);
+                cell.setPadding(cp, Ui.dpi(this, 4), cp, Ui.dpi(this, 4));
+                if (isSelected) {
+                    cell.setBackground(Ui.glassTint(this, 14,
+                            Color.rgb(214, 198, 242), Theme.PURPLE_MID));
+                } else if (isToday) {
+                    cell.setBackground(Ui.glassTint(this, 14,
+                            Theme.GLASS_STRONG, Theme.PURPLE_LIGHT));
+                }
+                if (!inMonth) cell.setAlpha(0.42f);
+
+                LinearLayout dateRow = Ui.row(this);
+                TextView dn = Ui.text(this,
+                        String.valueOf(d.get(Calendar.DAY_OF_MONTH)),
+                        dateSp,
+                        isToday ? Color.WHITE
+                                : col >= 5 ? Theme.ACCENT_PINK : Theme.INK,
+                        isToday || isSelected);
+                dn.setGravity(Gravity.CENTER);
+                if (isToday) {
+                    dn.setBackground(Glass.drawable(this, 10f,
+                            Theme.PURPLE_DEEP, true));
+                    dn.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 1),
+                            Ui.dpi(this, 8), Ui.dpi(this, 1));
+                }
+                dateRow.addView(dn, Ui.lp(-2, -2));
+                if (!holiday.isEmpty()) {
+                    TextView hol = Ui.text(this, holiday, holidaySp,
+                            Theme.ACCENT_PINK, true);
+                    hol.setMaxLines(1);
+                    hol.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    hol.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+                    Ui.margins(hol, this, 3, 0, 0, 0);
+                    dateRow.addView(hol, Ui.lp(0, -2, 1));
+                }
+                cell.addView(dateRow, Ui.lp(-1, -2));
+
+                for (int i = 0; i < Math.min(maxBars, dayEvents.size()); i++) {
+                    Db.Event e = dayEvents.get(i);
+                    int[] colors = Theme.COURSE_COLORS[
+                            Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
+                    TextView bar = Ui.text(this, e.title, barSp, colors[1], true);
+                    bar.setMaxLines(1);
+                    bar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    bar.setBackground(Ui.glassTint(this, 6, colors[0],
+                            Color.argb(150, Color.red(colors[1]),
+                                    Color.green(colors[1]),
+                                    Color.blue(colors[1]))));
+                    bar.setPadding(Ui.dpi(this, 4), Ui.dpi(this, 1.5f),
+                            Ui.dpi(this, 4), Ui.dpi(this, 1.5f));
+                    Ui.margins(bar, this, 0, 3, 0, 0);
+                    cell.addView(bar, Ui.lp(-1, -2));
+                }
+                if (dayEvents.size() > maxBars) {
+                    TextView more = Ui.text(this,
+                            "+" + (dayEvents.size() - maxBars) + " 项",
+                            holidaySp, Theme.INK_TERTIARY, true);
+                    Ui.margins(more, this, 2, 2, 0, 0);
+                    cell.addView(more, Ui.lp(-1, -2));
+                }
+
+                cell.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (dateStr.equals(monthSelectedDate)) return;
+                        monthSelectedDate = dateStr;
+                        // Tapping a dimmed other-month day also
+                        // brings that month into view.
+                        monthYear = d.get(Calendar.YEAR);
+                        monthMonth = d.get(Calendar.MONTH);
+                        if (monthBox != null) buildMonthContent(monthBox);
+                    }
+                });
+                cell.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        vibrate(22, 110);
+                        monthSelectedDate = dateStr;
+                        editEvent(null, dateStr);
+                        return true;
+                    }
+                });
+                LinearLayout.LayoutParams cellLp =
+                        Ui.lp(0, Ui.dpi(this, cellHDp), 1);
+                cellLp.setMargins(Ui.dpi(this, 2), Ui.dpi(this, 2),
+                        Ui.dpi(this, 2), Ui.dpi(this, 2));
+                rowView.addView(cell, cellLp);
+                cellDate.add(Calendar.DAY_OF_YEAR, 1);
+            }
+            grid.addView(rowView);
+        }
+        gridFrame.addView(grid, new FrameLayout.LayoutParams(-1, -2));
+        box.addView(gridFrame);
+
+        TextView tip = Ui.text(this,
+                "点日期看当天日程 · 长按日期添加 · 左右滑切换月份",
+                12, Theme.INK_TERTIARY, false);
+        tip.setGravity(Gravity.CENTER);
+        Ui.margins(tip, this, 0, 10, 0, 0);
+        box.addView(tip);
+
+        // --- selected day's event list ---
+        box.addView(monthDayList(byDate.get(monthSelectedDate)));
+    }
+
+    private TextView monthNavButton(String label,
+                                    View.OnClickListener click) {
+        TextView t = Ui.text(this, label, 16, Theme.PURPLE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setElevation(0f);
+        t.setBackground(Glass.flatPillButton(this, Theme.GLASS_STRONG));
+        t.setPadding(Ui.dpi(this, 16), Ui.dpi(this, 8),
+                Ui.dpi(this, 16), Ui.dpi(this, 8));
+        Glass.applyPressFeedback(t);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    /** Event list card for the month view's selected day. */
+    private View monthDayList(List<Db.Event> dayEvents) {
+        if (dayEvents == null) dayEvents = new ArrayList<>();
+        Calendar sel = Calendar.getInstance();
+        try {
+            sel.set(Integer.parseInt(monthSelectedDate.substring(0, 4)),
+                    Integer.parseInt(monthSelectedDate.substring(5, 7)) - 1,
+                    Integer.parseInt(monthSelectedDate.substring(8, 10)));
+        } catch (Exception ignored) {
+        }
+        String holiday = holidayName(sel.get(Calendar.YEAR),
+                sel.get(Calendar.MONTH), sel.get(Calendar.DAY_OF_MONTH));
+        LinearLayout card = card();
+        LinearLayout head = Ui.row(this);
+        TextView title = Ui.text(this,
+                (sel.get(Calendar.MONTH) + 1) + "月"
+                        + sel.get(Calendar.DAY_OF_MONTH) + "日 "
+                        + WD_NAMES[Db.weekdayOf(sel)],
+                17, Theme.INK, true);
+        head.addView(title, Ui.lp(-2, -2));
+        if (!holiday.isEmpty()) {
+            TextView chip = Ui.chip(this, holiday,
+                    Color.argb(40, 196, 84, 130), Theme.ACCENT_PINK);
+            Ui.margins(chip, this, 10, 0, 0, 0);
+            head.addView(chip, Ui.lp(-2, -2));
+        }
+        View spacer = new View(this);
+        head.addView(spacer, Ui.lp(0, 1, 1));
+        final String selDate = monthSelectedDate;
+        TextView add = Ui.ghostButton(this, "＋ 添加", Theme.PURPLE);
+        add.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                editEvent(null, selDate);
+            }
+        });
+        head.addView(add, Ui.lp(-2, -2));
+        card.addView(head);
+
+        if (dayEvents.isEmpty()) {
+            card.addView(emptyHint("这天还没有日程\n长按日期格或点「添加」记一个"));
+            return card;
+        }
+        for (final Db.Event e : dayEvents) {
+            int[] colors = Theme.COURSE_COLORS[
+                    Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
+            LinearLayout row = Ui.row(this);
+            row.setElevation(0f);
+            row.setBackground(Ui.glassTint(this, 16, colors[0],
+                    Color.argb(120, Color.red(colors[1]),
+                            Color.green(colors[1]),
+                            Color.blue(colors[1]))));
+            int rp = Ui.dpi(this, 12);
+            row.setPadding(rp, Ui.dpi(this, 10), rp, Ui.dpi(this, 10));
+            Ui.margins(row, this, 0, 10, 0, 0);
+            String time = e.startMin < 0 ? "全天"
+                    : Db.fmtMin(e.startMin)
+                            + (e.endMin > e.startMin
+                                    ? "\n–" + Db.fmtMin(e.endMin) : "");
+            TextView timeView = Ui.text(this, time, 13, colors[1], true);
+            timeView.setGravity(Gravity.CENTER);
+            row.addView(timeView, Ui.lp(Ui.dpi(this, 58), -2));
+            LinearLayout texts = Ui.column(this);
+            Ui.margins(texts, this, 10, 0, 0, 0);
+            TextView name = Ui.text(this, e.title, 16, Theme.INK, true);
+            name.setMaxLines(2);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(name);
+            String meta = "";
+            if (!e.place.isEmpty()) meta += e.place;
+            if (!e.note.isEmpty()) {
+                meta += (meta.isEmpty() ? "" : " · ") + e.note;
+            }
+            if (!meta.isEmpty()) {
+                TextView metaView = Ui.text(this, meta, 13,
+                        Theme.INK_SECONDARY, false);
+                metaView.setMaxLines(2);
+                metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                texts.addView(metaView);
+            }
+            row.addView(texts, Ui.lp(0, -2, 1));
+            Glass.applyPressFeedback(row);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { editEvent(e); }
+            });
+            row.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    confirmDelete("删除日程",
+                            "确定删除「" + e.title + "」吗？",
+                            new Runnable() {
+                                @Override public void run() {
+                                    db.deleteEvent(e.id);
+                                    changed();
+                                }
+                            });
+                    return true;
+                }
+            });
+            card.addView(row);
+        }
+        TextView tip = Ui.text(this, "点日程编辑 · 长按删除", 12,
+                Theme.INK_TERTIARY, false);
+        tip.setGravity(Gravity.CENTER);
+        Ui.margins(tip, this, 0, 12, 0, 0);
+        card.addView(tip);
+        return card;
     }
 
     private static int eventEnd(Db.Event e) {
@@ -2480,6 +3016,102 @@ public class MainActivity extends Activity {
         verRow.addView(verTexts, Ui.lp(0, -2, 1));
         ver.addView(verRow);
         page.addView(ver);
+
+        // Desktop icon sync (v0.17): current period preview, real
+        // PackageManager state, manual calibration, OEM hints.
+        // The tablet icon not updating is usually the OEM battery
+        // saver / autostart block or a launcher icon cache, not
+        // the alias logic — this card makes that diagnosable.
+        TextView secI = Ui.label(this, "桌面图标");
+        Ui.margins(secI, this, 4, 22, 0, 0);
+        page.addView(secI);
+        LinearLayout iconCard = card();
+        LinearLayout iconRow = Ui.row(this);
+        final ImageView iconPreview = new ImageView(this);
+        iconPreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iconPreview.setElevation(0f);
+        iconRow.addView(iconPreview,
+                Ui.lp(Ui.dpi(this, 64), Ui.dpi(this, 64)));
+        LinearLayout iconTexts = Ui.column(this);
+        Ui.margins(iconTexts, this, 16, 0, 0, 0);
+        final TextView iconTitle = Ui.text(this, "", 17, Theme.INK, true);
+        iconTexts.addView(iconTitle);
+        final TextView iconStatus = Ui.text(this, "", 13,
+                Theme.INK_SECONDARY, false);
+        Ui.margins(iconStatus, this, 0, 4, 0, 0);
+        iconTexts.addView(iconStatus);
+        iconRow.addView(iconTexts, Ui.lp(0, -2, 1));
+        iconCard.addView(iconRow);
+        final Runnable refreshIconCard = new Runnable() {
+            @Override public void run() {
+                int period = IconSwitcher.currentPeriod();
+                int enabled = IconSwitcher.enabledPeriod(MainActivity.this);
+                iconPreview.setImageResource(IconSwitcher.iconRes(period));
+                iconTitle.setText("现在应该是「"
+                        + IconSwitcher.PERIOD_NAMES[period] + "」");
+                String state = enabled == period
+                        ? "系统里启用的正是这个图标 ✓"
+                        : enabled >= 0
+                                ? "系统里启用的还是「"
+                                        + IconSwitcher.PERIOD_NAMES[enabled]
+                                        + "」，点下面立即校准"
+                                : "系统里图标状态异常，点下面立即校准";
+                iconStatus.setText(IconSwitcher.periodRange(period)
+                        + " · " + state + "\n精确闹钟权限："
+                        + (IconSwitcher.canScheduleExact(MainActivity.this)
+                                ? "已允许 ✓" : "未允许（图标可能延迟切换）"));
+            }
+        };
+        refreshIconCard.run();
+        TextView calibBtn = Ui.ghostButton(this, "立即校准图标", Theme.PURPLE);
+        Ui.margins(calibBtn, this, 0, 16, 0, 0);
+        calibBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                vibrate(16, 90);
+                IconSwitcher.Result r = IconSwitcher.calibrate(
+                        MainActivity.this, true);
+                IconSwitcher.scheduleNext(MainActivity.this, true);
+                refreshIconCard.run();
+                if (!r.verified) {
+                    toast("校准没生效，可能是系统限制，请看下面提示");
+                } else if (r.enabledBefore != r.period) {
+                    toast("已切换到「" + IconSwitcher.PERIOD_NAMES[r.period]
+                            + "」，回桌面看看");
+                } else {
+                    toast("图标已经是对的，已提醒桌面刷新；"
+                            + "若桌面仍是旧图，是桌面缓存");
+                }
+            }
+        });
+        iconCard.addView(calibBtn, Ui.lp(-1, -2));
+        TextView iconHint = Ui.text(this,
+                "平板/手机图标没跟上时先点「立即校准图标」。还不行多半是"
+                        + "系统省电把 App 冻住了：请在系统设置里允许 Nylon Ease"
+                        + "自启动、关闭省电限制/电池优化，并允许精确闹钟。"
+                        + "另外，放一个桌面小组件也能帮图标按时同步；"
+                        + "如果桌面上放的是快捷方式（不是应用图标本身），"
+                        + "它不会跟着变，删掉重新从应用列表拖出来即可。",
+                13, Theme.INK_SECONDARY, false);
+        Ui.margins(iconHint, this, 0, 14, 0, 0);
+        iconCard.addView(iconHint);
+        TextView appSettingsBtn = Ui.ghostButton(this,
+                "打开应用设置（自启动 / 省电 / 精确闹钟）", Theme.PURPLE);
+        Ui.margins(appSettingsBtn, this, 0, 14, 0, 0);
+        appSettingsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    Intent i = new Intent(
+                            android.provider.Settings
+                                    .ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception e) {
+                    toast("打不开系统设置，请手动到设置里找 Nylon Ease");
+                }
+            }
+        });
+        iconCard.addView(appSettingsBtn, Ui.lp(-1, -2));
+        page.addView(iconCard);
 
         // Data clearing
         TextView secD = Ui.label(this, "数据");

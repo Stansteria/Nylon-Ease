@@ -334,6 +334,113 @@ public class ParserTest {
         check("furniture candidate dropped", furn.size() == 1
                 && furn.get(0).name.startsWith("DAI"));
 
+        // --- CUSIS-style cells: type word stays in the name (Lecture /
+        // Interactive Tutorial / Classwork are separate entries) and
+        // glued multi-line English rooms are re-spaced.
+        Candidate cusis1 = TimetableParser.parseBlockText(
+                "ELTU 1001 -\nAFC1\nClasswork\n12:30 - 13:15\n"
+                + "LeeShauKee\nBuilding301");
+        check("cusis classwork name", cusis1.name.equals(
+                "ELTU 1001-AFC1 Classwork"));
+        check("cusis classwork room", cusis1.room.equals(
+                "Lee Shau Kee Building 301"));
+        Candidate cusis2 = TimetableParser.parseBlockText(
+                "MATH 1030 -\nFT04\nInteractive\nTutorial\n"
+                + "10:30 - 11:15\nYasumoto Inti\nAcadParkLT6");
+        check("cusis interactive tutorial name", cusis2.name.equals(
+                "MATH 1030-FT04 Interactive Tutorial"));
+        check("cusis yasumoto room", cusis2.room.equals(
+                "Yasumoto Intl Acad Park LT6"));
+        Candidate cusis3 = TimetableParser.parseBlockText(
+                "MATH 2010 - ET01\nInteractive Tutorial\n"
+                + "15:30 - 16:15\nLee Shau Kee\nBuildingLT3");
+        check("cusis type one line capitalised", cusis3.name.equals(
+                "MATH 2010-ET01 Interactive Tutorial")
+                && cusis3.room.equals("Lee Shau Kee Building LT3"));
+
+        // --- splitStacked: three English courses fused in one tall
+        // same-colour column (CUSIS Thursday) split on code lines.
+        List<BlockDetector.Block> thuStack = new ArrayList<>();
+        thuStack.add(new BlockDetector.Block(570, 730, 720, 1120));
+        List<OcrLine> thuLines = new ArrayList<>();
+        thuLines.add(new OcrLine("MATH2010-E", 582, 742, 708, 765));
+        thuLines.add(new OcrLine("Lecture", 610, 763, 678, 790));
+        thuLines.add(new OcrLine("08:30-10:15", 591, 785, 700, 807));
+        thuLines.add(new OcrLine("MATH1030-", 588, 860, 699, 886));
+        thuLines.add(new OcrLine("FT04", 619, 882, 670, 905));
+        thuLines.add(new OcrLine("Interactive", 600, 901, 691, 927));
+        thuLines.add(new OcrLine("Tutorial", 612, 922, 677, 946));
+        thuLines.add(new OcrLine("10:30-11:15", 590, 939, 700, 968));
+        thuLines.add(new OcrLine("MATH1030-F", 582, 1008, 708, 1034));
+        thuLines.add(new OcrLine("Lecture", 612, 1030, 677, 1053));
+        thuLines.add(new OcrLine("11:30-12:15", 591, 1050, 700, 1073));
+        check("splitStacked english triple stack",
+                TimetableParser.splitStacked(thuStack, thuLines).size() == 3);
+
+        // --- Same code, Lecture vs Interactive Tutorial at different
+        // times must not de-duplicate into one candidate.
+        List<BlockDetector.Block> typeBlocks = new ArrayList<>();
+        typeBlocks.add(new BlockDetector.Block(286, 1350, 436, 1458));
+        typeBlocks.add(new BlockDetector.Block(286, 1458, 436, 1606));
+        List<String> typeTexts = new ArrayList<>();
+        typeTexts.add("MATH 2010 - E\nLecture\n14:30 - 15:15\n"
+                + "Lee Shau Kee Building LT3");
+        typeTexts.add("MATH 2010 - ET01\nInteractive Tutorial\n"
+                + "15:30 - 16:15\nLee Shau Kee Building LT3");
+        List<Candidate> typed = TimetableParser.assemble(typeBlocks,
+                typeTexts, new ArrayList<OcrLine>(), 1206, 2622);
+        check("lecture vs tutorial not deduped", typed.size() == 2
+                && typed.get(0).name.contains("Lecture")
+                && typed.get(1).name.contains("Interactive Tutorial"));
+
+        // --- BlockDetector: text-dense narrow green cells at
+        // downscale step 2 must not fragment (CUSIS regression).
+        // Two touching stacked cells, black text bars filling most
+        // of the cell width with thin coloured strips between them.
+        int dw = 800, dh = 1600;
+        int[] px = new int[dw * dh];
+        java.util.Arrays.fill(px, 0xFFFFFFFF);
+        int green = 0xFFBBD098; // (187,208,152)
+        for (int cell = 0; cell < 2; cell++) {
+            int top = 200 + cell * 134;
+            for (int y = top; y < top + 134; y++) {
+                for (int x = 100; x < 244; x++) px[y * dw + x] = green;
+            }
+            for (int bar = 0; bar < 5; bar++) {
+                int by = top + 10 + bar * 24;
+                for (int y = by; y < by + 15; y++) {
+                    for (int x = 112; x < 232; x++) {
+                        px[y * dw + x] = 0xFF202020;
+                    }
+                }
+            }
+        }
+        List<BlockDetector.Block> dense = BlockDetector.detect(px, dw, dh);
+        boolean coversStack = false;
+        for (BlockDetector.Block b : dense) {
+            if (b.width() >= 130 && b.top <= 210 && b.bottom >= 458) {
+                coversStack = true;
+            }
+        }
+        check("detector text-dense cells not fragmented", coversStack);
+
+        // --- BlockDetector: strict and relaxed passes finding the
+        // exact same sharp-edged cell must yield one block, not a
+        // duplicate pair (IoU de-duplication).
+        int[] px1 = new int[dw * dh];
+        java.util.Arrays.fill(px1, 0xFFFFFFFF);
+        for (int y = 200; y < 334; y++) {
+            for (int x = 100; x < 244; x++) px1[y * dw + x] = green;
+        }
+        for (int bar = 0; bar < 5; bar++) {
+            int by = 210 + bar * 24;
+            for (int y = by; y < by + 15; y++) {
+                for (int x = 112; x < 232; x++) px1[y * dw + x] = 0xFF202020;
+            }
+        }
+        check("detector no exact duplicate blocks",
+                BlockDetector.detect(px1, dw, dh).size() == 1);
+
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " FAILURES");
         if (failures > 0) System.exit(1);
     }

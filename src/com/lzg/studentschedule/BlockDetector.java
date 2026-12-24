@@ -77,17 +77,51 @@ public final class BlockDetector {
             }
         }
 
+        // Erosion breaks thin bridges between touching cells, but the
+        // right amount depends on the image: two passes at downscale
+        // step >= 2 erode 4+ original pixels and tear text-dense
+        // narrow cells apart (the text fills the cell width, so the
+        // only coloured bridges are thin strips between text lines;
+        // CUHK CUSIS green cells fragmented and courses vanished),
+        // while one pass can leave touching pastel cells fused
+        // through their gridlines. At step >= 2 run both and keep
+        // the more grid-like block set (see blockSetScore).
+        List<Block> out;
+        if (step >= 2) {
+            List<Block> gentle = detectWithErosions(
+                    sampled, sw, sh, step, w, h, 1);
+            List<Block> strong = detectWithErosions(
+                    sampled, sw, sh, step, w, h, 2);
+            out = blockSetScore(gentle) > blockSetScore(strong)
+                    ? gentle : strong;
+        } else {
+            out = detectWithErosions(sampled, sw, sh, step, w, h, 2);
+        }
+
+        Collections.sort(out, new Comparator<Block>() {
+            @Override public int compare(Block a, Block b) {
+                if (a.top != b.top) return Integer.compare(a.top, b.top);
+                return Integer.compare(a.left, b.left);
+            }
+        });
+        return out;
+    }
+
+    private static List<Block> detectWithErosions(int[] sampled, int sw,
+            int sh, int step, int w, int h, int erosions) {
         // Pass 1: strict. Pastel course blocks: chroma >= ~38,
         // saturation >= ~0.2. mx >= 62 (not 90) keeps dark saturated
         // blocks (deep green/navy fills with white text).
         List<Block> strict = detectMask(
-                chromaMask(sampled, 38, 5, 62), sampled, sw, sh, step, w, h);
+                chromaMask(sampled, 38, 5, 62), sampled, sw, sh, step, w, h,
+                erosions);
 
         // Pass 2: relaxed chroma for very pale blocks. Only additions
         // that resemble and align with the strict grid are kept, so a
         // tinted background flooding the relaxed mask adds nothing.
         List<Block> relaxed = detectMask(
-                chromaMask(sampled, 12, 22, 62), sampled, sw, sh, step, w, h);
+                chromaMask(sampled, 12, 22, 62), sampled, sw, sh, step, w, h,
+                erosions);
         List<Block> out;
         if (strict.size() < 3 && gridLike(relaxed)) {
             out = relaxed;
@@ -99,17 +133,40 @@ public final class BlockDetector {
         // threshold on). Deviation from the row background colour.
         if (out.size() < 3) {
             List<Block> dev = detectMask(deviationMask(sampled, sw, sh),
-                    sampled, sw, sh, step, w, h);
+                    sampled, sw, sh, step, w, h, erosions);
             if (gridLike(dev)) out = dev;
         }
-
-        Collections.sort(out, new Comparator<Block>() {
-            @Override public int compare(Block a, Block b) {
-                if (a.top != b.top) return Integer.compare(a.top, b.top);
-                return Integer.compare(a.left, b.left);
-            }
-        });
         return out;
+    }
+
+    /**
+     * How grid-like a block set is, for choosing between erosion
+     * levels: course cells share a column width, so width outliers
+     * (fragments of a torn cell, fused multi-column blobs) and
+     * heavily overlapping blocks (duplicate/fragment pairs) score
+     * badly. Height is not judged: a tall fused stack is legitimate
+     * (splitStacked cuts it later), as is a multi-slot course.
+     */
+    private static double blockSetScore(List<Block> blocks) {
+        if (blocks.isEmpty()) return -1;
+        List<Integer> ws = new ArrayList<>();
+        for (Block b : blocks) ws.add(b.width());
+        int medW = median(ws);
+        double score = 0;
+        for (Block b : blocks) {
+            double ratio = medW > 0 ? (double) b.width() / medW : 0;
+            if (ratio >= 0.7 && ratio <= 1.5) score += 1;
+            else if (ratio >= 0.55 && ratio <= 1.8) score += 0.2;
+            else score -= 1;
+            score += 0.3 * b.fillRatio;
+        }
+        for (int i = 0; i < blocks.size(); i++) {
+            for (int j = i + 1; j < blocks.size(); j++) {
+                double ov = iou(blocks.get(i), blocks.get(j));
+                if (ov > 0.15) score -= 2 * ov;
+            }
+        }
+        return score;
     }
 
     /** chroma >= minChroma, saturation >= 1/satDiv, max channel >= minMx. */
@@ -213,10 +270,11 @@ public final class BlockDetector {
             // Short strips cut from a wide tinted bar (sidebar
             // selection, nav bar) are furniture, not fused courses.
             if (r.fromSplit && r.height() < 0.8 * medH) continue;
-            boolean overlap = false, aligned = false;
+            boolean aligned = false;
+            double maxIou = 0;
             List<Block> fragments = new ArrayList<>();
             for (Block s : strict) {
-                if (iou(r, s) > 0.7) { overlap = true; break; }
+                maxIou = Math.max(maxIou, iou(r, s));
                 if (Math.abs(r.cx() - s.cx()) <= 0.5 * medW
                         || Math.abs(r.cy() - s.cy()) <= 0.5 * medH) {
                     aligned = true;
@@ -230,7 +288,13 @@ public final class BlockDetector {
                     fragments.add(s);
                 }
             }
-            if (overlap || !aligned) continue;
+            // A relaxed block that duplicates one strict block adds
+            // nothing. But one that covers two or more strict
+            // fragments is repairing a cell the strict mask tore
+            // apart, even if it mostly overlaps the largest fragment.
+            if (!aligned || (maxIou > 0.7 && fragments.size() < 2)) {
+                continue;
+            }
             if (!fragments.isEmpty() && r.height() < 0.8 * medH) continue;
             // A relaxed blob swallowing several strict blocks and much
             // taller than a course is a fused stack, not a fragment
@@ -273,9 +337,8 @@ public final class BlockDetector {
 
     private static List<Block> detectMask(boolean[] mask, int[] sampled,
                                           int sw, int sh, int step,
-                                          int w, int h) {
-        // Two erosion passes break thin bridges between touching cells.
-        for (int i = 0; i < 2; i++) mask = erode(mask, sw, sh);
+                                          int w, int h, int erosions) {
+        for (int i = 0; i < erosions; i++) mask = erode(mask, sw, sh);
 
         List<Comp> comps = components(mask, sampled, sw, sh);
 
@@ -324,7 +387,7 @@ public final class BlockDetector {
         int typicalW = widths.isEmpty() ? (int) (0.12 * w) : median(widths);
         typicalW = Math.max(typicalW, (int) (0.04 * w));
 
-        int grow = 2 * step + 2; // undo erosion on the bbox
+        int grow = erosions * step + 2; // undo erosion on the bbox
         List<Block> out = new ArrayList<>();
         for (Comp c : kept) {
             int bw = (c.maxX - c.minX + 1) * step;
@@ -495,7 +558,7 @@ public final class BlockDetector {
 
     private static double iou(Block a, Block b) {
         int ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
-        int iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.bottom));
+        int iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
         double inter = (double) ix * iy;
         double union = (double) a.width() * a.height()
                 + (double) b.width() * b.height() - inter;

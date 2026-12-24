@@ -75,6 +75,11 @@ public final class Widgets {
 
     public static final class TodayWidget extends AppWidgetProvider {
         @Override public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+            // v0.17: widget period (30min) wakes the app even if it is
+            // never opened; piggyback an icon calibration (writes only
+            // on period mismatch) so a tablet with a widget placed
+            // keeps its launcher icon in sync.
+            IconSwitcher.applyAndSchedule(ctx);
             for (int id : ids) mgr.updateAppWidget(id, buildToday(ctx, mgr.getAppWidgetOptions(id)));
         }
         @Override public void onAppWidgetOptionsChanged(Context ctx, AppWidgetManager mgr,
@@ -85,6 +90,11 @@ public final class Widgets {
 
     public static final class NextWidget extends AppWidgetProvider {
         @Override public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+            // v0.17: widget period (30min) wakes the app even if it is
+            // never opened; piggyback an icon calibration (writes only
+            // on period mismatch) so a tablet with a widget placed
+            // keeps its launcher icon in sync.
+            IconSwitcher.applyAndSchedule(ctx);
             for (int id : ids) mgr.updateAppWidget(id, buildNext(ctx, mgr.getAppWidgetOptions(id)));
         }
         @Override public void onAppWidgetOptionsChanged(Context ctx, AppWidgetManager mgr,
@@ -95,6 +105,11 @@ public final class Widgets {
 
     public static final class ScheduleWidget extends AppWidgetProvider {
         @Override public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+            // v0.17: widget period (30min) wakes the app even if it is
+            // never opened; piggyback an icon calibration (writes only
+            // on period mismatch) so a tablet with a widget placed
+            // keeps its launcher icon in sync.
+            IconSwitcher.applyAndSchedule(ctx);
             for (int id : ids) {
                 mgr.updateAppWidget(id, buildSchedule(ctx, id));
                 mgr.notifyAppWidgetViewDataChanged(id, R.id.widget_sched_list);
@@ -109,6 +124,11 @@ public final class Widgets {
 
     public static final class TodoWidget extends AppWidgetProvider {
         @Override public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+            // v0.17: widget period (30min) wakes the app even if it is
+            // never opened; piggyback an icon calibration (writes only
+            // on period mismatch) so a tablet with a widget placed
+            // keeps its launcher icon in sync.
+            IconSwitcher.applyAndSchedule(ctx);
             for (int id : ids) mgr.updateAppWidget(id, buildTodo(ctx, mgr.getAppWidgetOptions(id)));
         }
         @Override public void onAppWidgetOptionsChanged(Context ctx, AppWidgetManager mgr,
@@ -119,6 +139,11 @@ public final class Widgets {
 
     public static final class TimetableWidget extends AppWidgetProvider {
         @Override public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
+            // v0.17: widget period (30min) wakes the app even if it is
+            // never opened; piggyback an icon calibration (writes only
+            // on period mismatch) so a tablet with a widget placed
+            // keeps its launcher icon in sync.
+            IconSwitcher.applyAndSchedule(ctx);
             for (int id : ids) {
                 mgr.updateAppWidget(id, buildTimetable(ctx, id));
                 mgr.notifyAppWidgetViewDataChanged(id, R.id.widget_tt_list);

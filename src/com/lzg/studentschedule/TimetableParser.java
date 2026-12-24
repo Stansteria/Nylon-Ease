@@ -385,8 +385,8 @@ return c;
                     + "([A-Z]{2,3}[0-9]{1,2}(?![0-9A-Z])"
                     + "|[A-Z][0-9]{1,2}(?![0-9])|[A-Z](?![0-9]))?");
     private static final Pattern TYPE_PAT = Pattern.compile(
-            "(?i)\\b(Lecture|Tutorial|Classwork|Exercise|Laboratory|Lab|Seminar|"
-                    + "Interactive\\s+Tutorial|Interactive)\\b");
+            "(?i)\\b(Interactive\\s+Tutorial|Lecture|Tutorial|Classwork|"
+                    + "Exercise|Laboratory|Lab|Seminar|Interactive)\\b");
     private static final Pattern AT_PAT = Pattern.compile("[@＠]");
 
     /**
@@ -715,11 +715,17 @@ return c;
      * word boundaries so the preview shows a readable place.
      */
     private static String normaliseEnglishRoom(String s) {
+        // "Int'l" (Yasumoto Int'l Acad Park) is read as Inti / Int1 /
+        // IntI; the canonical room spelling is "Intl".
+        s = s.replaceAll("(?i)\\bInt['’]?[i1l]\\b", "Intl");
+        // Glued camel-case words: "LeeShauKee" -> "Lee Shau Kee",
+        // "AcadParkLT6" -> "Acad Park LT6", "ManYuen" -> "Man Yuen".
+        s = s.replaceAll("([a-z])([A-Z])", "$1 $2");
         s = s.replaceAll("(?i)(Teaching|Sports)(Complex|Building)",
                 "$1 $2");
         s = s.replaceAll("(?i)(Teaching)\\s*([A-Z])\\s*(Building)",
                 "$1 $2 $3");
-        s = s.replaceAll("(?i)(Complex|Building|Centre|Center)"
+        s = s.replaceAll("(?i)(Complex|Building|Centre|Center|Bldg|Park|Hall)"
                 + "([A-Z]?\\d)", "$1 $2");
         return s.replaceAll("\\s+", " ").trim();
     }
@@ -786,9 +792,16 @@ return c;
     }
 
     private static String capitalise(String s) {
-        s = s.trim().toLowerCase();
-        if (s.isEmpty()) return s;
-        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+        // Title-case each word: "Interactive Tutorial", not
+        // "Interactive tutorial".
+        StringBuilder sb = new StringBuilder();
+        for (String w : s.trim().toLowerCase().split("\\s+")) {
+            if (w.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(Character.toUpperCase(w.charAt(0)))
+                    .append(w.substring(1));
+        }
+        return sb.toString();
     }
 
     // ---------- weekday inference from header anchors / clustering ----------

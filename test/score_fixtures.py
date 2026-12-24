@@ -50,6 +50,7 @@ def main():
             used_t.add(ti); used_c.add(ci); match[ti] = ci
 
     wd_ok = time_ok = name_ok = room_ok = 0
+    type_ok = type_total = 0
     for ti, ci in match.items():
         t, c = truth[ti], cands[ci]
         wd_ok += 1  # matching already required equal weekday
@@ -59,15 +60,29 @@ def main():
             name_ok += 1
         if norm(t[4]) in norm(c[4]):
             room_ok += 1
+        # Optional 7th ground-truth column: course type (Lecture /
+        # Interactive Tutorial / Classwork ...) that must survive in
+        # the candidate name so same-code types stay separate.
+        if len(t) > 5 and t[5]:
+            type_total += 1
+            if norm(t[5]) in norm(c[0]):
+                type_ok += 1
+    type_part = f" type_ok={type_ok}/{type_total}" if type_total else ""
     print(f"{fixture}: expected={len(truth)} detected={len(cands)} "
           f"matched={len(match)} weekday_ok={wd_ok} time_ok={time_ok} "
-          f"name_ok={name_ok} room_ok={room_ok}")
+          f"name_ok={name_ok} room_ok={room_ok}{type_part}")
     for ti, t in enumerate(truth):
         if ti not in match:
             print(f"  MISS truth: {t}")
         else:
             c = cands[match[ti]]
-            flag = "" if norm(t[0]) in norm(c[0]) else "  <-- name differs"
+            flag = ""
+            if norm(t[0]) not in norm(c[0]):
+                flag += "  <-- name differs"
+            if norm(t[4]) not in norm(c[4]):
+                flag += "  <-- room differs"
+            if len(t) > 5 and t[5] and norm(t[5]) not in norm(c[0]):
+                flag += "  <-- type differs"
             print(f"  ok  wd{c[1]} {c[2]}-{c[3]} {c[0]} @ {c[4]}{flag}")
     for ci, c in enumerate(cands):
         if ci not in used_c:

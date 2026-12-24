@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.util.Log;
 
 import java.util.Calendar;
 
@@ -44,9 +45,50 @@ import java.util.Calendar;
  *    first one. Degrades to inexact if exact is unavailable.
  *  - scheduleNext() is cached: onResume no longer re-arms alarms
  *    (and wakes the alarm service) when the boundary is unchanged.
+ *
+ * v0.17(beta) tablet hardening (user: the tablet icon never
+ * updates, phone is fine). Root-cause judgement: the alias logic
+ * itself was already correct (real-state compare, enable-first),
+ * so on the tablet one of these system/OEM layers is eating the
+ * update — (a) the boundary alarm / boot broadcast never runs
+ * because the OEM battery saver froze the app or autostart is off
+ * (very common on tablets that sit unused for days; a force-stopped
+ * or frozen app receives NO alarms or broadcasts at all), (b) the
+ * exact-alarm permission is off on that device, (c) PackageManager
+ * state is right but the OEM launcher serves a cached icon bitmap
+ * (or the user pinned a shortcut, which never follows alias
+ * changes), or (d) the app was simply never opened and has no
+ * widget, so no calibration ever ran. Measures:
+ *  - Many more calibration triggers, all cheap and write-only-on-
+ *    mismatch: boundary exact alarm + backups at +2min/+15min,
+ *    BOOT_COMPLETED / LOCKED_BOOT_COMPLETED, USER_PRESENT
+ *    (unlock), TIME_SET / TIMEZONE_CHANGED / DATE_CHANGED,
+ *    MY_PACKAGE_REPLACED (overlay install), app foreground
+ *    (onCreate/onResume + per-minute while foregrounded), and
+ *    every widget update (30-min period wakes the app even if it
+ *    is never opened — as long as a widget is placed).
+ *  - scheduleNext(force) on boot/unlock/clock/package triggers:
+ *    the static armed-boundary cache must not stop us re-arming
+ *    alarms an OEM saver silently cancelled.
+ *  - After every switch the PackageManager state is re-read and
+ *    verified; one retry if it did not stick.
+ *  - Manual "立即校准图标" in Settings (calibrate(force=true)):
+ *    fixes a mismatch, or — if already correct — re-asserts the
+ *    enabled state once so the launcher gets a fresh
+ *    PACKAGE_CHANGED nudge to drop its cached bitmap. This is the
+ *    ONLY path that writes when already correct, and only on an
+ *    explicit tap; automatic paths never write on match, so the
+ *    launcher is not churned.
+ *  - Settings shows the current period, its icon, the alias
+ *    PackageManager actually has enabled and the exact-alarm
+ *    permission state, plus the OEM autostart/battery hint — so
+ *    "icon wrong" can be told apart from "launcher cache" on the
+ *    device itself.
  */
 public final class IconSwitcher {
     private IconSwitcher() {}
+
+    private static final String TAG = "IconSwitcher";
 
     static final String[] ALIASES = {
             ".IconSleepy", ".IconReading", ".IconEating", ".IconLaptop",
@@ -54,6 +96,13 @@ public final class IconSwitcher {
     };
     /** Start hour of each period, parallel to ALIASES. */
     private static final int[] START_HOUR = {6, 9, 11, 13, 17, 19, 23, 1};
+    /** End hour (exclusive) of each period, parallel to ALIASES. */
+    private static final int[] END_HOUR = {9, 11, 13, 17, 19, 23, 1, 6};
+    /** Display names, parallel to ALIASES (Settings preview). */
+    public static final String[] PERIOD_NAMES = {
+            "犯困尼龙", "看书尼龙", "干饭尼龙", "看电脑尼龙",
+            "娱乐尼龙", "图书馆尼龙", "睡觉尼龙", "通宵代码尼龙",
+    };
     /** The alias enabled by default in the manifest (before first run). */
     private static final int MANIFEST_DEFAULT = 3; // IconLaptop
     private static long armedBoundaryMs = -1;
@@ -69,44 +118,176 @@ public final class IconSwitcher {
         return 7; // 01-06
     }
 
+    public static int currentPeriod() {
+        return periodForHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY));
+    }
+
+    /** "06:00–09:00" style range for a period. */
+    public static String periodRange(int period) {
+        return String.format("%02d:00–%02d:00",
+                START_HOUR[period], END_HOUR[period]);
+    }
+
+    /** Launcher icon resource for a period (Settings preview). */
+    public static int iconRes(int period) {
+        switch (period) {
+            case 0: return R.mipmap.ic_nylon_sleepy;
+            case 1: return R.mipmap.ic_nylon_reading;
+            case 2: return R.mipmap.ic_nylon_eating;
+            case 4: return R.mipmap.ic_nylon_fun;
+            case 5: return R.mipmap.ic_nylon_library;
+            case 6: return R.mipmap.ic_nylon_bedtime;
+            case 7: return R.mipmap.ic_nylon_allnight;
+            case 3:
+            default: return R.mipmap.ic_nylon_laptop;
+        }
+    }
+
+    /** Outcome of one calibration, for the Settings status line. */
+    public static final class Result {
+        public int period;          // period that should be showing
+        public int enabledBefore;   // alias PM had enabled (-1 = none/many)
+        public boolean changed;     // we wrote to PackageManager
+        public boolean verified;    // PM state re-read == desired
+    }
+
     /** Enable the current period's alias, disable the rest, re-arm alarm. */
     public static synchronized void applyAndSchedule(Context ctx) {
+        applyAndSchedule(ctx, false);
+    }
+
+    /**
+     * @param forceRearm re-arm boundary alarms even if this process
+     *        believes they are already armed (boot / unlock / clock
+     *        change / package replaced: an OEM saver may have
+     *        cancelled them behind our back).
+     */
+    public static synchronized void applyAndSchedule(Context ctx,
+                                                     boolean forceRearm) {
         try {
             apply(ctx);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
             // Icon switching must never take the app down.
+            Log.w(TAG, "apply failed", t);
         }
         try {
-            scheduleNext(ctx);
-        } catch (Throwable ignored) {
+            scheduleNext(ctx, forceRearm);
+        } catch (Throwable t) {
+            Log.w(TAG, "scheduleNext failed", t);
         }
     }
 
     public static synchronized void apply(Context ctx) {
-        int want = periodForHour(
-                Calendar.getInstance().get(Calendar.HOUR_OF_DAY));
+        calibrate(ctx, false);
+    }
+
+    /**
+     * Compare against the real PackageManager state and write only
+     * on mismatch (force=true additionally re-asserts the enabled
+     * state once when already correct — manual Settings tap only,
+     * to nudge a launcher serving a cached bitmap). After writing,
+     * re-read and verify; retry once if the state did not stick.
+     */
+    public static synchronized Result calibrate(Context ctx, boolean force) {
+        Result r = new Result();
+        r.period = currentPeriod();
         PackageManager pm = ctx.getPackageManager();
+        ComponentName[] names = componentNames(ctx);
+        boolean[] effective = effectiveStates(pm, names);
+        r.enabledBefore = singleEnabled(effective);
+        boolean correct = isCorrect(effective, r.period);
+        if (correct && !force) {
+            r.verified = true;
+            return r; // touch nothing: launcher stays calm
+        }
+        writeState(pm, names, effective, r.period, force && correct);
+        r.changed = true;
+        // Verify against a fresh read; some OEM builds drop the
+        // first write when the app is in a restricted bucket.
+        boolean[] after = effectiveStates(pm, names);
+        if (!isCorrect(after, r.period)) {
+            Log.w(TAG, "icon state did not stick, retrying once");
+            writeState(pm, names, after, r.period, false);
+            after = effectiveStates(pm, names);
+        }
+        r.verified = isCorrect(after, r.period);
+        Log.i(TAG, "calibrate period=" + r.period + " before="
+                + r.enabledBefore + " changed=" + r.changed
+                + " verified=" + r.verified);
+        return r;
+    }
+
+    /** Alias index PackageManager currently has enabled, or -1. */
+    public static synchronized int enabledPeriod(Context ctx) {
+        try {
+            return singleEnabled(effectiveStates(
+                    ctx.getPackageManager(), componentNames(ctx)));
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** Whether exact boundary alarms can be scheduled on this device. */
+    public static boolean canScheduleExact(Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT < 31) return true;
+            AlarmManager am = (AlarmManager)
+                    ctx.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static ComponentName[] componentNames(Context ctx) {
         ComponentName[] names = new ComponentName[ALIASES.length];
-        boolean[] effective = new boolean[ALIASES.length];
         for (int i = 0; i < ALIASES.length; i++) {
             names[i] = new ComponentName(ctx,
                     "com.lzg.studentschedule" + ALIASES[i]);
+        }
+        return names;
+    }
+
+    private static boolean[] effectiveStates(PackageManager pm,
+                                             ComponentName[] names) {
+        boolean[] effective = new boolean[ALIASES.length];
+        for (int i = 0; i < ALIASES.length; i++) {
             int state = pm.getComponentEnabledSetting(names[i]);
             effective[i] =
                     state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                     || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
                             && i == MANIFEST_DEFAULT);
         }
-        // Already exactly right: touch nothing (launcher stays calm,
-        // no icon refresh, no wakeups).
-        boolean correct = effective[want];
-        for (int i = 0; i < ALIASES.length && correct; i++) {
-            if (i != want && effective[i]) correct = false;
+        return effective;
+    }
+
+    private static boolean isCorrect(boolean[] effective, int want) {
+        if (!effective[want]) return false;
+        for (int i = 0; i < effective.length; i++) {
+            if (i != want && effective[i]) return false;
         }
-        if (correct) return;
+        return true;
+    }
+
+    private static int singleEnabled(boolean[] effective) {
+        int found = -1;
+        for (int i = 0; i < effective.length; i++) {
+            if (effective[i]) {
+                if (found >= 0) return -1; // more than one enabled
+                found = i;
+            }
+        }
+        return found;
+    }
+
+    private static void writeState(PackageManager pm, ComponentName[] names,
+                                   boolean[] effective, int want,
+                                   boolean reassert) {
         // 1) Enable the new entry first — at no instant is the app
-        //    without a launcher entry.
-        if (!effective[want]) {
+        //    without a launcher entry. (reassert: write ENABLED
+        //    even though it already is, purely as a launcher
+        //    cache nudge on explicit manual calibration.)
+        if (!effective[want] || reassert) {
             pm.setComponentEnabledSetting(names[want],
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP);
@@ -139,15 +320,22 @@ public final class IconSwitcher {
     }
 
     public static synchronized void scheduleNext(Context ctx) {
+        scheduleNext(ctx, false);
+    }
+
+    public static synchronized void scheduleNext(Context ctx, boolean force) {
         long at = nextBoundaryMillis(System.currentTimeMillis());
-        if (at == armedBoundaryMs) return; // already armed (energy)
+        if (!force && at == armedBoundaryMs) return; // already armed
         AlarmManager am = (AlarmManager)
                 ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         arm(ctx, am, 6001, at);
-        // Backup 2 minutes later in case an OEM battery saver drops
-        // or indefinitely defers the first alarm.
+        // Backups in case an OEM battery saver drops or indefinitely
+        // defers the first alarm: +2min, then +15min (v0.17). Each
+        // firing re-calibrates (write-only-on-mismatch) and re-arms
+        // the following boundary, so extra firings are harmless.
         arm(ctx, am, 6002, at + 120_000L);
+        arm(ctx, am, 6003, at + 900_000L);
         armedBoundaryMs = at;
     }
 
