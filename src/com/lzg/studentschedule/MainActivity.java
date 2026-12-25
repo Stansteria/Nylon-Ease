@@ -797,13 +797,17 @@ public class MainActivity extends Activity {
     }
 
     private WeekGeom weekGeom() {
+        return weekGeom(pagePadDp());
+    }
+
+    private WeekGeom weekGeom(float sidePadDp) {
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
         WeekGeom g = new WeekGeom();
         g.landscape = dm.widthPixels > dm.heightPixels;
         float widthDp = windowWidthDp();
         int availW = dm.widthPixels
-                - Ui.dpi(this, pagePadDp() * 2);
+                - Ui.dpi(this, sidePadDp * 2);
         float gutterDp = widthDp < 360f ? 34f
                 : widthDp < 600f ? 38f : 48f;
         g.gutterW = Ui.dpi(this, gutterDp);
@@ -1437,7 +1441,11 @@ public class MainActivity extends Activity {
         // Adaptive geometry (v0.15): columns sized to the real
         // available width — Mon-Fri always fit a portrait phone,
         // 7 days whenever they fit at >=64dp each.
-        WeekGeom geom = weekGeom();
+        // v1.21 (user): the white timetable area stretches wider
+        // toward both screen edges, leaving only a narrow purple
+        // margin (page padding minus 10dp each side, min 4dp).
+        float tableSidePadDp = Math.max(4f, pagePadDp() - 10f);
+        WeekGeom geom = weekGeom(tableSidePadDp);
         boolean landscape = geom.landscape;
         int gutterW = geom.gutterW;
         int colW = geom.colW;
@@ -1495,16 +1503,36 @@ public class MainActivity extends Activity {
         FrameLayout grid = new FrameLayout(this);
         grid.setBackground(Glass.drawable(this, Theme.RADIUS_CARD,
                 Theme.GLASS_STRONG, false));
+        // v1.21 (user): clip everything to the white rounded area.
+        // The 06:00 label sits centred on the top edge, so the part
+        // above the white area is cut off instead of showing on the
+        // purple background; the grid lines likewise no longer poke
+        // a short purple segment past the top-right corner.
+        grid.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view,
+                    android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(),
+                        view.getHeight(),
+                        Ui.dp(MainActivity.this, Theme.RADIUS_CARD));
+            }
+        });
+        grid.setClipToOutline(true);
         // Two-hour lines + left time labels kept inside the gutter.
         for (int hour = dayStart / 60; hour * 60 <= dayEnd; hour += 2) {
             int y = Math.round((hour * 60 - dayStart) * pxPerMin);
             TextView lab = Ui.text(this, String.format("%02d:00", hour), geom.timeSp,
                     Theme.INK_SECONDARY, false);
             lab.setGravity(Gravity.RIGHT);
+            lab.setSingleLine(true);
             FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
                     gutterW - Ui.dpi(this, 6), -2);
-            llp.topMargin = Math.max(0, y - Ui.dpi(this, 7));
-            llp.leftMargin = Ui.dpi(this, 2);
+            // Centred on its hour line; for 06:00 the top half lies
+            // above the white area and is clipped away (above).
+            llp.topMargin = y - Ui.dpi(this, 7);
+            // v1.21 (user): time labels shifted a little further left
+            // (right edge moves 4dp left; glyphs stay inside the
+            // white area, anything past it is clipped by the outline).
+            llp.leftMargin = -Ui.dpi(this, 2);
             grid.addView(lab, llp);
             View line = new View(this);
             line.setBackgroundColor(Color.argb(90, 196, 182, 224));
@@ -1619,8 +1647,11 @@ public class MainActivity extends Activity {
         gridWrap.addView(grid, Ui.lp(gutterW + colW * 7,
                 gridH + Ui.dpi(this, 30)));
         hscroll.addView(gridWrap);
-        // Clear breathing room between the date row and the grid.
-        Ui.margins(hscroll, this, 0, 12, 0, 0);
+        // Clear breathing room between the date row and the grid;
+        // negative side margins widen the white area into the page
+        // padding so only a narrow purple strip remains (v1.21).
+        float widenDp = pagePadDp() - tableSidePadDp;
+        Ui.margins(hscroll, this, -widenDp, 12, -widenDp, 0);
         page.addView(hscroll);
 
         if (all.isEmpty()) {
