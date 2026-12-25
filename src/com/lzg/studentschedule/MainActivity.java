@@ -1441,10 +1441,10 @@ public class MainActivity extends Activity {
         // Adaptive geometry (v0.15): columns sized to the real
         // available width — Mon-Fri always fit a portrait phone,
         // 7 days whenever they fit at >=64dp each.
-        // v1.21 (user): the white timetable area stretches wider
-        // toward both screen edges, leaving only a narrow purple
-        // margin (page padding minus 10dp each side, min 4dp).
-        float tableSidePadDp = Math.max(4f, pagePadDp() - 10f);
+        // v1.21 (user): the white timetable area stretches right
+        // up to both screen edges, leaving only a 2dp purple
+        // strip on each side.
+        float tableSidePadDp = 2f;
         WeekGeom geom = weekGeom(tableSidePadDp);
         boolean landscape = geom.landscape;
         int gutterW = geom.gutterW;
@@ -1525,14 +1525,14 @@ public class MainActivity extends Activity {
             lab.setGravity(Gravity.RIGHT);
             lab.setSingleLine(true);
             FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                    gutterW - Ui.dpi(this, 6), -2);
+                    gutterW - Ui.dpi(this, 4), -2);
             // Centred on its hour line; for 06:00 the top half lies
-            // above the white area and is clipped away (above).
+            // above the white area and is clipped away by the
+            // rounded corner (above). Every other label sits fully
+            // inside the white area: left edge at 1dp, glyphs never
+            // clipped horizontally (v1.21 user clarification).
             llp.topMargin = y - Ui.dpi(this, 7);
-            // v1.21 (user): time labels shifted a little further left
-            // (right edge moves 4dp left; glyphs stay inside the
-            // white area, anything past it is clipped by the outline).
-            llp.leftMargin = -Ui.dpi(this, 2);
+            llp.leftMargin = Ui.dpi(this, 1);
             grid.addView(lab, llp);
             View line = new View(this);
             line.setBackgroundColor(Color.argb(90, 196, 182, 224));
