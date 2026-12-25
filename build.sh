@@ -55,7 +55,7 @@ aapt2 link -o build/unsigned.apk \
   --java build/gen \
   --extra-packages "$EXTRA_PACKAGES" \
   --min-sdk-version 34 --target-sdk-version 34 \
-  --version-code 33 --version-name '1.21' \
+  --version-code 34 --version-name '1.21' \
   "${RES_ZIPS[@]}"
 
 # --- compile app sources against library classes ---

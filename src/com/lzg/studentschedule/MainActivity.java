@@ -806,10 +806,19 @@ public class MainActivity extends Activity {
         WeekGeom g = new WeekGeom();
         g.landscape = dm.widthPixels > dm.heightPixels;
         float widthDp = windowWidthDp();
-        int availW = dm.widthPixels
+        // v1.21 fix: derive from the actual window width, not
+        // dm.widthPixels — on devices where the window is narrower
+        // than the display (insets/cutout) the grid came out too
+        // wide and the negative side margins pushed the time
+        // gutter and month label off the left edge (user screenshot:
+        // "08:00" showing as "8:00", "12月" as "2月").
+        int availW = Math.round(widthDp * dm.density)
                 - Ui.dpi(this, sidePadDp * 2);
-        float gutterDp = widthDp < 360f ? 34f
-                : widthDp < 600f ? 38f : 48f;
+        // Wider gutter so "HH:00" at timeSp fits whole inside the
+        // white area with margin to spare (38dp clipped the first
+        // digit on the user's phone).
+        float gutterDp = widthDp < 360f ? 42f
+                : widthDp < 600f ? 46f : 54f;
         g.gutterW = Ui.dpi(this, gutterDp);
         float col7Dp = (availW - g.gutterW) / dm.density / 7f;
         g.visibleDays = col7Dp >= 64f ? 7 : 5;
@@ -1441,10 +1450,11 @@ public class MainActivity extends Activity {
         // Adaptive geometry (v0.15): columns sized to the real
         // available width — Mon-Fri always fit a portrait phone,
         // 7 days whenever they fit at >=64dp each.
-        // v1.21 (user): the white timetable area stretches right
-        // up to both screen edges, leaving only a 2dp purple
-        // strip on each side.
-        float tableSidePadDp = 2f;
+        // v1.21 (user, corrected): purple strips stay on both
+        // sides but about a third thinner than the original 16dp
+        // page padding — 10dp each side, not the 2dp near-edge
+        // version that clipped the time labels.
+        float tableSidePadDp = 10f;
         WeekGeom geom = weekGeom(tableSidePadDp);
         boolean landscape = geom.landscape;
         int gutterW = geom.gutterW;
@@ -1470,6 +1480,7 @@ public class MainActivity extends Activity {
                 (monday.get(Calendar.MONTH) + 1) + "月", geom.headSp,
                 Theme.INK_SECONDARY, true);
         monthLab.setGravity(Gravity.CENTER);
+        monthLab.setSingleLine(true);
         headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 46)));
         String[] wdShort = {"", "一", "二", "三", "四", "五", "六", "日"};
         for (int wd = 1; wd <= 7; wd++) {
@@ -1525,14 +1536,14 @@ public class MainActivity extends Activity {
             lab.setGravity(Gravity.RIGHT);
             lab.setSingleLine(true);
             FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                    gutterW - Ui.dpi(this, 4), -2);
+                    gutterW - Ui.dpi(this, 6), -2);
             // Centred on its hour line; for 06:00 the top half lies
             // above the white area and is clipped away by the
             // rounded corner (above). Every other label sits fully
-            // inside the white area: left edge at 1dp, glyphs never
-            // clipped horizontally (v1.21 user clarification).
+            // inside the white area with 3dp clear on both sides,
+            // glyphs never clipped horizontally.
             llp.topMargin = y - Ui.dpi(this, 7);
-            llp.leftMargin = Ui.dpi(this, 1);
+            llp.leftMargin = Ui.dpi(this, 3);
             grid.addView(lab, llp);
             View line = new View(this);
             line.setBackgroundColor(Color.argb(90, 196, 182, 224));
