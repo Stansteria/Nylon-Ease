@@ -18,3 +18,4 @@ __pycache__/
 
 # Stats viewing secret, local only
 stats-server/.stats-secret
+.ocrvenv/
