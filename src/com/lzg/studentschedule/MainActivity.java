@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private static long lastEventPeekMs;
     private static long lastTodoRemindMs;
     private TextView[] tabLabels;
+    private View[] tabCells;
+    private View[] tabIcons;
     private int currentTab = TAB_TODAY;
     private View heroView;
     private Glass.GoldFlowDrawable heroGold;
@@ -86,10 +88,14 @@ public class MainActivity extends Activity {
     private int monthYear = -1, monthMonth = -1; // month 0-based
     private String monthSelectedDate = "";
     private LinearLayout monthBox;
+    // Week view selected weekday (1=Mon..7=Sun); 0 = today.
+    private int weekSelectedWd = 0;
     // Dynamic unlock/clock receiver for icon calibration (v0.17):
     // belt-and-braces alongside the manifest receiver, in case an
     // OEM build does not deliver USER_PRESENT to manifest receivers.
     private android.content.BroadcastReceiver iconCalibReceiver;
+    // Auto update prompt (v1.21): at most one dialog at a time.
+    private boolean updateDialogOpen;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -107,6 +113,10 @@ public class MainActivity extends Activity {
         android.content.IntentFilter iconFilter =
                 new android.content.IntentFilter();
         iconFilter.addAction(Intent.ACTION_USER_PRESENT);
+        // SCREEN_ON can only be received dynamically; calibrating
+        // on screen-on (before unlock) flips a stale icon as soon
+        // as the user looks at the phone. Write-only-on-mismatch.
+        iconFilter.addAction(Intent.ACTION_SCREEN_ON);
         iconFilter.addAction(Intent.ACTION_TIME_CHANGED);
         iconFilter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         iconFilter.addAction(Intent.ACTION_DATE_CHANGED);
@@ -257,6 +267,8 @@ public class MainActivity extends Activity {
         // v1.20: also ping on resume (same-day success is a no-op);
         // 1.19's onCreate-only ping never reached the stats server.
         AnonymousStats.ping(this);
+        // v1.21: daily automatic update check on launch / resume.
+        maybeAutoCheckUpdate();
     }
 
     /** Identity of what the Today hero shows (not the minute count). */
@@ -332,14 +344,28 @@ public class MainActivity extends Activity {
 
         LinearLayout row = Ui.row(this);
         tabLabels = new TextView[TAB_NAMES.length];
+        tabCells = new View[TAB_NAMES.length];
+        tabIcons = new View[TAB_NAMES.length];
         for (int i = 0; i < TAB_NAMES.length; i++) {
             final int tab = i;
-            // Task-bar labels stay black and bold; the glass indicator
-            // and a spring scale mark the selected tab.
-            TextView t = Ui.text(this, TAB_NAMES[i], 15, Color.BLACK, true);
+            // v1.20(beta): poster-style icon above the label.
+            // All five are simple line icons in the same colour;
+            // settings is a little line-drawn Nylon head (user:
+            // same colour as the others, like the poster).
+            LinearLayout cell = Ui.column(this);
+            cell.setGravity(Gravity.CENTER);
+            cell.setElevation(0f);
+            cell.setPadding(0, Ui.dpi(this, 6), 0, 0);
+            View icon = new TabIconView(this, tab);
+            icon.setElevation(0f);
+            cell.addView(icon, Ui.lp(Ui.dpi(this, 26), Ui.dpi(this, 26)));
+            TextView t = Ui.text(this, TAB_NAMES[i], 12,
+                    Theme.INK_TERTIARY, true);
             t.setGravity(Gravity.CENTER);
             t.setElevation(0f);
-            t.setOnClickListener(new View.OnClickListener() {
+            Ui.margins(t, this, 0, 1, 0, 0);
+            cell.addView(t, Ui.lp(-2, -2));
+            cell.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     // Haptic tick on every menu tap (v0.10): stronger
                     // when switching, a whisper on the current tab.
@@ -349,12 +375,13 @@ public class MainActivity extends Activity {
                 }
             });
             tabLabels[i] = t;
-            row.addView(t, Ui.lp(0, -1, 1));
+            tabCells[i] = cell;
+            tabIcons[i] = icon;
+            row.addView(cell, Ui.lp(0, -1, 1));
         }
         FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(
-                -1, Ui.dpi(this, 62));
+                -1, Ui.dpi(this, 64));
         rowLp.gravity = Gravity.TOP;
-        rowLp.topMargin = Ui.dpi(this, 2);
         tabBar.addView(row, rowLp);
         row.bringToFront(); // labels always above the indicator pill
 
@@ -390,7 +417,7 @@ public class MainActivity extends Activity {
         lp.width = Ui.dpi(this, 7);
         lp.height = Ui.dpi(this, 7);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
-        lp.topMargin = Ui.dpi(this, 58);
+        lp.topMargin = Ui.dpi(this, 64);
         lp.leftMargin = seg / 2 - Ui.dpi(this, 3);
         tabIndicator.setLayoutParams(lp);
         float target = tab * seg;
@@ -457,21 +484,268 @@ public class MainActivity extends Activity {
             }
         }
         for (int i = 0; i < TAB_NAMES.length; i++) {
-            // Selected AND unselected labels: black, bold, fully opaque —
-            // in the resting state after the spring settles too.
-            tabLabels[i].setTextColor(Color.BLACK);
+            // v1.20(beta): selected = deep purple icon + label +
+            // dot; unselected = muted. No extra decoration.
+            boolean sel = i == tab;
+            tabLabels[i].setTextColor(sel ? Theme.PURPLE_DEEP
+                    : Theme.INK_TERTIARY);
             tabLabels[i].setAlpha(1f);
-            final TextView label = tabLabels[i];
-            final float targetScale = i == tab ? 1.08f : 1f;
-            Spring.animate(label.getScaleX(), targetScale,
+            ((TabIconView) tabIcons[i]).setTabSelected(sel);
+            final View cell = tabCells[i];
+            final float targetScale = sel ? 1.08f : 1f;
+            Spring.animate(cell.getScaleX(), targetScale,
                     Theme.SPRING_STIFFNESS, Theme.SPRING_DAMPING,
                     new Spring.Update() {
                         @Override public void onUpdate(float v) {
-                            label.setScaleX(v);
-                            label.setScaleY(v);
+                            cell.setScaleX(v);
+                            cell.setScaleY(v);
                         }
                     });
         }
+    }
+
+    /** Simple hand-drawn-feel line icons for the tab bar (v1.20 beta),
+     *  after the promo poster: home / timetable grid / calendar /
+     *  checklist. Settings uses the Nylon bitmap instead. */
+    private static final class TabIconView extends View {
+        private final int tab;
+        private boolean selected;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private static android.graphics.Bitmap nylonIcon;
+
+        TabIconView(android.content.Context c, int tab) {
+            super(c);
+            this.tab = tab;
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+        }
+
+        void setTabSelected(boolean sel) {
+            if (selected != sel) { selected = sel; invalidate(); }
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float w = getWidth(), h = getHeight();
+            float u = Math.min(w, h) / 24f; // 24-unit grid
+            paint.setColor(selected ? Theme.PURPLE_DEEP
+                    : Theme.INK_TERTIARY);
+            paint.setStrokeWidth(1.9f * u);
+            android.graphics.Path p = new android.graphics.Path();
+            // Slight hand-drawn wobble: endpoints offset by ~0.3u.
+            switch (tab) {
+                case TAB_TODAY: // house
+                    p.moveTo(4.2f * u, 11f * u);
+                    p.lineTo(12f * u, 4.3f * u);
+                    p.lineTo(19.8f * u, 11f * u);
+                    p.moveTo(6.3f * u, 9.6f * u);
+                    p.lineTo(6.3f * u, 19.6f * u);
+                    p.lineTo(17.7f * u, 19.6f * u);
+                    p.lineTo(17.7f * u, 9.6f * u);
+                    p.moveTo(10f * u, 19.6f * u);
+                    p.lineTo(10f * u, 14.6f * u);
+                    p.quadTo(12f * u, 13.4f * u, 14f * u, 14.6f * u);
+                    p.lineTo(14f * u, 19.6f * u);
+                    break;
+                case TAB_TABLE: // timetable grid
+                    p.addRoundRect(new android.graphics.RectF(
+                            4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u),
+                            2.2f * u, 2.2f * u,
+                            android.graphics.Path.Direction.CW);
+                    p.moveTo(4.5f * u, 9.5f * u);
+                    p.lineTo(19.5f * u, 9.3f * u);
+                    p.moveTo(9.5f * u, 9.5f * u);
+                    p.lineTo(9.4f * u, 19.5f * u);
+                    p.moveTo(14.6f * u, 9.4f * u);
+                    p.lineTo(14.7f * u, 19.5f * u);
+                    p.moveTo(4.5f * u, 14.6f * u);
+                    p.lineTo(19.5f * u, 14.5f * u);
+                    break;
+                case TAB_EVENTS: // calendar
+                    p.addRoundRect(new android.graphics.RectF(
+                            4.5f * u, 5.5f * u, 19.5f * u, 19.5f * u),
+                            2.2f * u, 2.2f * u,
+                            android.graphics.Path.Direction.CW);
+                    p.moveTo(4.5f * u, 10f * u);
+                    p.lineTo(19.5f * u, 9.8f * u);
+                    p.moveTo(8.5f * u, 3.8f * u);
+                    p.lineTo(8.6f * u, 7.2f * u);
+                    p.moveTo(15.5f * u, 3.8f * u);
+                    p.lineTo(15.4f * u, 7.2f * u);
+                    break;
+                case TAB_SETTINGS: // hand-drawn Nylon head bitmap
+                    break;
+                default: // TAB_TODOS checklist
+                    p.moveTo(9.5f * u, 6.2f * u);
+                    p.lineTo(19.5f * u, 6f * u);
+                    p.moveTo(9.5f * u, 12.1f * u);
+                    p.lineTo(19.5f * u, 12f * u);
+                    p.moveTo(9.5f * u, 18f * u);
+                    p.lineTo(16.5f * u, 17.9f * u);
+                    p.moveTo(4.2f * u, 6f * u);
+                    p.lineTo(5.6f * u, 7.4f * u);
+                    p.lineTo(7.6f * u, 4.6f * u);
+                    p.moveTo(4.2f * u, 12f * u);
+                    p.lineTo(5.6f * u, 13.4f * u);
+                    p.lineTo(7.6f * u, 10.6f * u);
+                    break;
+            }
+            if (tab == TAB_SETTINGS) {
+                // Hand-drawn Nylon head (big horns, dorsal bumps,
+                // grumpy wedge eyes) as an alpha mask, tinted the
+                // same ink as the other tab icons.
+                if (nylonIcon == null) {
+                    nylonIcon = BitmapFactory.decodeResource(
+                            getResources(), R.drawable.nylon_tab_icon);
+                }
+                if (nylonIcon != null) {
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    paint.setColorFilter(new android.graphics
+                            .PorterDuffColorFilter(
+                            selected ? Theme.PURPLE_DEEP
+                                    : Theme.INK_TERTIARY,
+                            android.graphics.PorterDuff.Mode.SRC_IN));
+                    float inset = 0.8f * u;
+                    cv.drawBitmap(nylonIcon, null,
+                            new android.graphics.RectF(inset, inset,
+                                    w - inset, h - inset), paint);
+                    paint.setColorFilter(null);
+                    paint.setStyle(android.graphics.Paint.Style.STROKE);
+                }
+            } else {
+                cv.drawPath(p, paint);
+            }
+            if (tab == TAB_EVENTS) { // calendar dots
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                float[][] dots = {{8.5f, 13.8f}, {12f, 13.8f},
+                        {15.5f, 13.8f}, {8.5f, 17f}, {12f, 17f}};
+                for (float[] d : dots) {
+                    cv.drawCircle(d[0] * u, d[1] * u, 0.8f * u, paint);
+                }
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+            }
+        }
+    }
+
+    /** Dashed vertical timeline rail with a dot (events list). */
+    private static final class TimelineRailView extends View {
+        private final int dotColor;
+        private final boolean first;
+        private final boolean last;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        TimelineRailView(android.content.Context c, int dotColor,
+                         boolean first, boolean last) {
+            super(c);
+            this.dotColor = dotColor;
+            this.first = first;
+            this.last = last;
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float cx = getWidth() / 2f;
+            float dotY = Ui.dp(getContext(), 22);
+            paint.setColor(Color.argb(170, 167, 139, 219));
+            paint.setStrokeWidth(Ui.dp(getContext(), 1.6f));
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setPathEffect(new android.graphics.DashPathEffect(
+                    new float[]{Ui.dp(getContext(), 4),
+                            Ui.dp(getContext(), 4)}, 0));
+            float top = first ? dotY : 0;
+            float bottom = last ? dotY : getHeight();
+            cv.drawLine(cx, top, cx, bottom, paint);
+            paint.setPathEffect(null);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            cv.drawCircle(cx, dotY, Ui.dp(getContext(), 6), paint);
+            paint.setColor(dotColor);
+            cv.drawCircle(cx, dotY, Ui.dp(getContext(), 4.2f), paint);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+        }
+    }
+
+    /** Horizontal dashed separator (week-view day list). */
+    private static final class DashedLineView extends View {
+        private final int color;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        DashedLineView(android.content.Context c, int color) {
+            super(c);
+            this.color = color;
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float y = getHeight() / 2f;
+            paint.setColor(Color.argb(170, Color.red(color),
+                    Color.green(color), Color.blue(color)));
+            paint.setStrokeWidth(Ui.dp(getContext(), 1.6f));
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setPathEffect(new android.graphics.DashPathEffect(
+                    new float[]{Ui.dp(getContext(), 5),
+                            Ui.dp(getContext(), 5)}, 0));
+            cv.drawLine(0, y, getWidth(), y, paint);
+        }
+    }
+
+    /**
+     * True long-press (v0.11 semantics, reused by the events list):
+     * fires only after 650ms of continuous contact; release, cancel
+     * or moving >14dp (scroll) cancels it. suppressClick[0] is set
+     * when it fires so the following click is ignored.
+     */
+    private void attachTrueLongPress(final View v,
+                                     final Runnable action,
+                                     final boolean[] suppressClick,
+                                     final boolean consumeDown) {
+        final float[] downAt = new float[2];
+        final boolean[] pressing = {false};
+        final long[] startMs = {0};
+        final Runnable fire = new Runnable() {
+            @Override public void run() {
+                if (!pressing[0]) return;
+                if (System.currentTimeMillis() - startMs[0] < 650) return;
+                pressing[0] = false;
+                if (suppressClick != null) suppressClick[0] = true;
+                v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.LONG_PRESS);
+                action.run();
+            }
+        };
+        v.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View view,
+                    android.view.MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        downAt[0] = ev.getX();
+                        downAt[1] = ev.getY();
+                        pressing[0] = true;
+                        startMs[0] = System.currentTimeMillis();
+                        view.removeCallbacks(fire);
+                        view.postDelayed(fire, 650);
+                        return consumeDown;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        if (pressing[0]
+                                && (Math.abs(ev.getX() - downAt[0])
+                                        > Ui.dp(MainActivity.this, 14)
+                                || Math.abs(ev.getY() - downAt[1])
+                                        > Ui.dp(MainActivity.this, 14))) {
+                            pressing[0] = false;
+                            view.removeCallbacks(fire);
+                        }
+                        return consumeDown;
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        pressing[0] = false;
+                        view.removeCallbacks(fire);
+                        return consumeDown;
+                    default:
+                        return false;
+                }
+            }
+        });
     }
 
     /** Window width in dp (root view once laid out, else metrics). */
@@ -607,8 +881,10 @@ public class MainActivity extends Activity {
             case TAB_SETTINGS: buildSettings(page); break;
             default: buildTodos(page); break;
         }
-        // Home hero oval reacts to scrolling: gentle scale/parallax and
-        // the gold edge-flow phase follows the scroll position.
+        // Home hero oval reacts to scrolling with gentle
+        // scale/parallax only. The gold flow is purely
+        // time-driven at constant speed (user): scrolling must
+        // not change its phase or speed.
         scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             @Override public void onScrollChange(View v, int x, int y,
                                                  int oldX, int oldY) {
@@ -618,7 +894,6 @@ public class MainActivity extends Activity {
                 heroView.setScaleX(scale);
                 heroView.setScaleY(scale);
                 heroView.setTranslationY(-y * 0.06f);
-                if (heroGold != null) heroGold.setPhase(y / 420f);
             }
         });
         // Staggered spring entrance only the first time a tab is
@@ -953,23 +1228,25 @@ public class MainActivity extends Activity {
         }
 
         LinearLayout hero = Ui.column(this);
-        heroGold = new Glass.GoldFlowDrawable(this, 999f);
+        // Smaller gold-flow frame, corner radius matching the
+        // cards below it (RADIUS_CARD), tighter padding.
+        heroGold = new Glass.GoldFlowDrawable(this, Theme.RADIUS_CARD);
         android.graphics.drawable.LayerDrawable heroBg =
                 new android.graphics.drawable.LayerDrawable(
                         new android.graphics.drawable.Drawable[]{
-                                Glass.drawable(this, 999f,
+                                Glass.drawable(this, Theme.RADIUS_CARD,
                                         Theme.GLASS_STRONG, true),
                                 heroGold});
         hero.setBackground(heroBg);
-        hero.setPadding(Ui.dpi(this, 34), Ui.dpi(this, 26),
-                Ui.dpi(this, 34), Ui.dpi(this, 26));
-        hero.setElevation(0f); // no floating grey shadow on the oval
-        Ui.margins(hero, this, 0, 18, 0, 0);
+        hero.setPadding(Ui.dpi(this, 20), Ui.dpi(this, 15),
+                Ui.dpi(this, 20), Ui.dpi(this, 15));
+        hero.setElevation(0f); // no floating shadow
+        Ui.margins(hero, this, 0, 12, 0, 0);
         heroView = hero;
         heroGold.startFlow(hero);
         if (current != null) {
             heroChip = Ui.chip(this, "正在上课 · 还剩 " + (current.endMin - nowMin) + " 分钟",
-                    Color.argb(105, 34, 197, 120), Color.rgb(18, 130, 75));
+                    Color.argb(64, 124, 92, 181), Theme.PURPLE_DEEP);
             hero.addView(heroChip);
             addHeroCourse(hero, current);
             if (next != null) {
@@ -989,7 +1266,7 @@ public class MainActivity extends Activity {
             addHeroCourse(hero, next);
         } else {
             hero.addView(Ui.text(this, today.isEmpty() ? "今天没有课" : "今天的课都上完啦",
-                    24, Theme.INK, true));
+                    21, Theme.INK, true));
             TextView sub = Ui.text(this, "去看看日程和待办，或者好好休息一下。",
                     14, Theme.INK_SECONDARY, false);
             Ui.margins(sub, this, 0, 6, 0, 0);
@@ -1067,8 +1344,8 @@ public class MainActivity extends Activity {
     }
 
     private void addHeroCourse(LinearLayout hero, Db.Course c) {
-        TextView name = Ui.text(this, c.name, 28, Theme.INK, true);
-        Ui.margins(name, this, 0, 12, 0, 0);
+        TextView name = Ui.text(this, c.name, 23, Theme.INK, true);
+        Ui.margins(name, this, 0, 8, 0, 0);
         hero.addView(name);
         String meta = Db.fmtMin(c.startMin) + " - " + Db.fmtMin(c.endMin);
         if (!c.room.isEmpty()) meta += " · " + c.room;
@@ -1125,7 +1402,7 @@ public class MainActivity extends Activity {
         card.addView(texts, Ui.lp(0, -2, 1));
         if (nowMin >= c.startMin && nowMin < c.endMin) {
             card.addView(Ui.chip(this, "上课中",
-                    Color.argb(105, 34, 197, 120), Color.rgb(18, 130, 75)), Ui.lp(-2, -2));
+                    Color.argb(64, 124, 92, 181), Theme.PURPLE_DEEP), Ui.lp(-2, -2));
         }
         Spring.pressable(card);
         card.setOnClickListener(new View.OnClickListener() {
@@ -1284,7 +1561,9 @@ public class MainActivity extends Activity {
             int[] colors = Theme.COURSE_COLORS[
                     Math.abs(c.colorIndex) % Theme.COURSE_COLORS.length];
             LinearLayout block = Ui.column(this);
-            block.setBackground(Ui.glassTint(this, 14, colors[0],
+            // v1.20(beta): squarer bubbles, radius halved 14 -> 7
+            // (still rounded, no sharp corners).
+            block.setBackground(Ui.glassTint(this, 7, colors[0],
                     Color.argb(190, Color.red(colors[1]),
                             Color.green(colors[1]), Color.blue(colors[1]))));
             block.setPadding(Ui.dpi(this, geom.blockPadDp),
@@ -1358,11 +1637,10 @@ public class MainActivity extends Activity {
         page.addView(tip);
     }
 
-    // ---------- events (this-week timetable grid, v0.8) ----------
-    // Only the current week (Mon-Sun), laid out like the course
-    // timetable: time axis on the left, weekday+date on top (today
-    // highlighted), each event a colour block at its start/end.
-    // Tap a block to edit, tap blank space to add at that day/time.
+    // ---------- events (dashed timeline list, v1.20 beta) ----------
+    // Only the current week (Mon-Sun), grouped by day on a
+    // dashed timeline (poster style). Tap a card to edit,
+    // long-press a card to delete, long-press a day to add.
     private void buildEvents(LinearLayout page) {
         Calendar now = Calendar.getInstance();
         int todayWd = Db.weekdayOf(now);
@@ -1376,16 +1654,22 @@ public class MainActivity extends Activity {
                 + (sunday.get(Calendar.MONTH) + 1) + "月"
                 + sunday.get(Calendar.DAY_OF_MONTH) + "日";
         final String fTodayStr = todayStr;
+        Calendar selCal = (Calendar) monday.clone();
+        selCal.add(Calendar.DAY_OF_YEAR,
+                (weekSelectedWd >= 1 && weekSelectedWd <= 7
+                        ? weekSelectedWd : todayWd) - 1);
+        final String fWeekSelStr = Db.fmtDate(selCal);
         page.addView(header("日程",
                 eventsMonthMode ? "月视图 · 点日期看当天，长按添加"
                         : "本周 " + range,
                 "＋ 添加",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        // Month mode: add defaults to the selected day.
+                        // Add defaults to the selected day.
                         editEvent(null, eventsMonthMode
-                                && !monthSelectedDate.isEmpty()
-                                ? monthSelectedDate : fTodayStr);
+                                ? (!monthSelectedDate.isEmpty()
+                                        ? monthSelectedDate : fTodayStr)
+                                : fWeekSelStr);
                     }
                 }));
         page.addView(eventsModeToggle());
@@ -1422,475 +1706,380 @@ public class MainActivity extends Activity {
             else timed.get(wd).add(e);
         }
 
-        // Geometry mirrors the timetable (v0.15 weekGeom).
-        WeekGeom geom = weekGeom();
-        boolean landscape = geom.landscape;
-        int gutterW = geom.gutterW;
-        int colW = geom.colW;
-        float pxPerMin = geom.pxPerMin; // v0.16 height-adaptive
-
-        // Fixed axis 06:00-24:00 every day (v0.10).
-        int dayStart = 6 * 60, dayEnd = 24 * 60;
-        int gridH = Math.round((dayEnd - dayStart) * pxPerMin);
-
-        // Locate-today row (portrait scrolls sideways to today).
-        final HorizontalScrollView hscroll = new HorizontalScrollView(this);
-        hscroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout locateRow = Ui.row(this);
-        Ui.margins(locateRow, this, 0, 10, 0, 0);
-        TextView hint = Ui.text(this, "本周一至周日 · 长按空白处添加日程",
-                13, Theme.INK_SECONDARY, false);
-        locateRow.addView(hint, Ui.lp(0, -2, 1));
-        TextView locate = Ui.ghostButton(this, "定位到今天", Theme.PURPLE);
-        final int todayColX = gutterW + (todayWd - 1) * colW;
-        locate.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                hscroll.smoothScrollTo(Math.max(0,
-                        todayColX - Ui.dpi(MainActivity.this, 60)), 0);
-            }
-        });
-        locateRow.addView(locate, Ui.lp(-2, -2));
-        page.addView(locateRow);
-
-        LinearLayout gridWrap = Ui.column(this);
-
-        // Weekday + date header, today highlighted.
-        LinearLayout headRow = Ui.row(this);
-        TextView monthLab = Ui.text(this,
-                (monday.get(Calendar.MONTH) + 1) + "月", geom.headSp,
-                Theme.INK_SECONDARY, true);
-        monthLab.setGravity(Gravity.CENTER);
-        headRow.addView(monthLab, Ui.lp(gutterW, Ui.dpi(this, 46)));
-        String[] wdShort = {"", "一", "二", "三", "四", "五", "六", "日"};
+        // v1.20(beta) week view (user reference): a row of
+        // weekday+date blocks on top (selected/today = deep purple
+        // with white text, Sunday in red), below it only the
+        // selected day's events: time on the left, horizontal
+        // dashed separators, coloured rounded cards. Tap a date
+        // block to switch day; true long-press (650ms) on the list
+        // blank / empty row adds on the selected day; tap a card
+        // to edit, long-press a card to delete. Month view and
+        // the Nylon peek overlay are unchanged.
+        if (weekSelectedWd < 1 || weekSelectedWd > 7) {
+            weekSelectedWd = todayWd;
+        }
+        final int selWd = weekSelectedWd;
+        String[] wdChars = {"", "一", "二", "三", "四", "五", "六", "日"};
+        // White (faint-purple) panel holding the date strip and
+        // the dashed timeline, after the user's reference image:
+        // times on the left, light-purple horizontal dashed lines
+        // across the middle, coloured cards between the dashes.
+        LinearLayout panel = Ui.column(this);
+        panel.setBackground(Ui.glassTint(this, Theme.RADIUS_CARD,
+                Color.rgb(252, 250, 255), Theme.GLASS_BORDER));
+        panel.setElevation(0f);
+        int pp = Ui.dpi(this, 14);
+        panel.setPadding(pp, pp, pp, pp);
+        Ui.margins(panel, this, 0, 14, 0, 0);
+        page.addView(panel);
+        LinearLayout strip = Ui.row(this);
         for (int wd = 1; wd <= 7; wd++) {
+            final int fWd = wd;
+            boolean sel = wd == selWd;
+            boolean sun = wd == 7;
             LinearLayout cell = Ui.column(this);
             cell.setGravity(Gravity.CENTER);
-            if (wd == todayWd) {
-                cell.setBackground(Glass.drawable(this, 14,
-                        Color.rgb(214, 198, 242), true));
+            cell.setElevation(0f);
+            cell.setPadding(0, Ui.dpi(this, 4), 0, Ui.dpi(this, 3));
+            if (sel) {
+                cell.setBackground(Ui.glassTint(this, 10,
+                        Color.rgb(155, 126, 217),
+                        Color.rgb(155, 126, 217)));
+            } else {
+                cell.setBackground(Ui.glassTint(this, 10,
+                        Color.rgb(255, 254, 255),
+                        wd == todayWd ? Theme.PURPLE_LIGHT
+                                : Color.argb(140, 196, 182, 224)));
             }
-            TextView w = Ui.text(this, wdShort[wd], geom.headSp,
-                    wd == todayWd ? Theme.PURPLE_DEEP : Theme.INK_TERTIARY,
-                    wd == todayWd);
+            int ink = sel ? Color.WHITE
+                    : sun ? Theme.DANGER : Theme.INK_SECONDARY;
+            TextView w = Ui.text(this, wdChars[wd], 12, ink, false);
             w.setGravity(Gravity.CENTER);
-            cell.addView(w, Ui.lp(-1, -2));
-            TextView dn = Ui.text(this,
-                    String.valueOf(dates[wd].get(Calendar.DAY_OF_MONTH)), geom.dateSp,
-                    wd == todayWd ? Color.WHITE : Theme.INK_TERTIARY,
-                    wd == todayWd);
-            dn.setGravity(Gravity.CENTER);
-            if (wd == todayWd) {
-                dn.setBackground(Glass.drawable(this, 10f, Theme.PURPLE_DEEP, true));
-                dn.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 2),
-                        Ui.dpi(this, 8), Ui.dpi(this, 2));
-            }
-            LinearLayout dnWrap = Ui.row(this);
-            dnWrap.setGravity(Gravity.CENTER);
-            dnWrap.addView(dn, Ui.lp(-2, -2));
-            cell.addView(dnWrap, Ui.lp(-1, -2));
-            headRow.addView(cell, Ui.lp(colW, Ui.dpi(this, 46)));
-        }
-        gridWrap.addView(headRow);
-
-        // All-day strip (only when this week has all-day events).
-        boolean anyAllDay = false;
-        for (int wd = 1; wd <= 7; wd++) {
-            if (!allDay.get(wd).isEmpty()) anyAllDay = true;
-        }
-        if (anyAllDay) {
-            LinearLayout strip = Ui.row(this);
-            strip.setGravity(Gravity.TOP);
-            TextView lab = Ui.text(this, "全天", 11,
-                    Theme.INK_SECONDARY, true);
-            lab.setGravity(Gravity.CENTER);
-            strip.addView(lab, Ui.lp(gutterW, -2));
-            for (int wd = 1; wd <= 7; wd++) {
-                LinearLayout col = Ui.column(this);
-                col.setPadding(Ui.dpi(this, 3), Ui.dpi(this, 2),
-                        Ui.dpi(this, 3), Ui.dpi(this, 2));
-                List<Db.Event> day = allDay.get(wd);
-                for (int i = 0; i < Math.min(2, day.size()); i++) {
-                    final Db.Event e = day.get(i);
-                    int[] colors = Theme.COURSE_COLORS[
-                            Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
-                    TextView chip = Ui.text(this, e.title, geom.metaSp, colors[1], true);
-                    chip.setMaxLines(1);
-                    chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    chip.setBackground(Ui.glassTint(this, 8, colors[0],
-                            Color.argb(160, Color.red(colors[1]),
-                                    Color.green(colors[1]),
-                                    Color.blue(colors[1]))));
-                    chip.setPadding(Ui.dpi(this, 6), Ui.dpi(this, 3),
-                            Ui.dpi(this, 6), Ui.dpi(this, 3));
-                    if (i > 0) Ui.margins(chip, this, 0, 3, 0, 0);
-                    chip.setOnClickListener(new View.OnClickListener() {
-                        @Override public void onClick(View v) { editEvent(e); }
-                    });
-                    col.addView(chip, Ui.lp(-1, -2));
+            cell.addView(w, Ui.lp(-2, -2));
+            TextView dnum = Ui.text(this,
+                    String.valueOf(dates[wd].get(Calendar.DAY_OF_MONTH)),
+                    15, sel ? Color.WHITE
+                            : sun ? Theme.DANGER : Theme.INK, true);
+            dnum.setGravity(Gravity.CENTER);
+            cell.addView(dnum, Ui.lp(-2, -2));
+            // Small dot under days that have events.
+            boolean has = !allDay.get(wd).isEmpty()
+                    || !timed.get(wd).isEmpty();
+            TextView dot = Ui.text(this, has ? "●" : " ", 6,
+                    sel ? Color.WHITE : Theme.PURPLE_MID, false);
+            dot.setGravity(Gravity.CENTER);
+            cell.addView(dot, Ui.lp(-2, -2));
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (weekSelectedWd == fWd) return;
+                    weekSelectedWd = fWd;
+                    vibrate(12, 80);
+                    showPage(TAB_EVENTS, false);
                 }
-                if (day.size() > 2) {
-                    TextView more = Ui.text(this,
-                            "+" + (day.size() - 2) + " 项", 10,
-                            Theme.INK_TERTIARY, false);
-                    more.setGravity(Gravity.CENTER);
-                    col.addView(more, Ui.lp(-1, -2));
-                }
-                strip.addView(col, Ui.lp(colW, -2));
-            }
-            gridWrap.addView(strip);
+            });
+            if (wd > 1) Ui.margins(cell, this, 4, 0, 0, 0);
+            strip.addView(cell, Ui.lp(0, -2, 1));
         }
+        panel.addView(strip);
 
-        FrameLayout grid = new FrameLayout(this);
-        grid.setBackground(Glass.drawable(this, Theme.RADIUS_CARD,
-                Theme.GLASS_STRONG, false));
-        // Hour lines + left time labels inside the gutter.
-        for (int hour = dayStart / 60; hour * 60 <= dayEnd; hour++) {
-            int y = Math.round((hour * 60 - dayStart) * pxPerMin);
-            if (hour % 2 == 0 || hour * 60 == dayEnd) {
-                TextView lab = Ui.text(this,
-                        String.format("%02d:00", hour), geom.timeSp,
-                        Theme.INK_SECONDARY, false);
-                lab.setGravity(Gravity.RIGHT);
-                FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                        gutterW - Ui.dpi(this, 6), -2);
-                llp.topMargin = Math.max(0, y - Ui.dpi(this, 7));
-                llp.leftMargin = Ui.dpi(this, 2);
-                grid.addView(lab, llp);
-            }
-            View line = new View(this);
-            line.setBackgroundColor(Color.argb(
-                    hour % 2 == 0 ? 90 : 48, 196, 182, 224));
-            FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
-                    colW * 7, Math.max(1, Ui.dpi(this, 1)));
-            lineLp.topMargin = y;
-            lineLp.leftMargin = gutterW;
-            grid.addView(line, lineLp);
-        }
-        for (int wd = 0; wd <= 7; wd++) {
-            View vline = new View(this);
-            vline.setBackgroundColor(Color.argb(64, 196, 182, 224));
-            if (wd == todayWd - 1 || wd == todayWd) {
-                vline.setBackgroundColor(Color.argb(140, 167, 139, 219));
-            }
-            FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
-                    Math.max(1, Ui.dpi(this, 1)), gridH);
-            vlp.leftMargin = gutterW + wd * colW;
-            grid.addView(vline, vlp);
-        }
-        // Today column tint + now line.
-        View todayTint = new View(this);
-        todayTint.setBackgroundColor(Color.argb(36, 124, 92, 181));
-        FrameLayout.LayoutParams tintLp = new FrameLayout.LayoutParams(
-                colW, gridH);
-        tintLp.leftMargin = gutterW + (todayWd - 1) * colW;
-        grid.addView(todayTint, tintLp);
         int nowMin = now.get(Calendar.HOUR_OF_DAY) * 60
                 + now.get(Calendar.MINUTE);
-        if (nowMin >= dayStart && nowMin <= dayEnd) {
-            View nowLine = new View(this);
-            nowLine.setBackgroundColor(Theme.ACCENT_PINK);
-            FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
-                    colW, Math.max(2, Ui.dpi(this, 2)));
-            nlp.leftMargin = gutterW + (todayWd - 1) * colW;
-            nlp.topMargin = Math.round((nowMin - dayStart) * pxPerMin);
-            grid.addView(nowLine, nlp);
-        }
-
-        // Event blocks with overlap lanes, per weekday.
-        for (int wd = 1; wd <= 7; wd++) {
-            List<Db.Event> day = timed.get(wd);
-            java.util.Collections.sort(day,
-                    new java.util.Comparator<Db.Event>() {
-                        @Override public int compare(Db.Event x, Db.Event y) {
-                            return Integer.compare(x.startMin, y.startMin);
-                        }
-                    });
-            java.util.Map<Db.Event, int[]> lanes = new java.util.HashMap<>();
-            int i = 0;
-            while (i < day.size()) {
-                int j = i;
-                int clusterEnd = eventEnd(day.get(i));
-                while (j + 1 < day.size()
-                        && day.get(j + 1).startMin < clusterEnd) {
-                    j++;
-                    clusterEnd = Math.max(clusterEnd, eventEnd(day.get(j)));
-                }
-                List<Integer> laneEnds = new ArrayList<>();
-                for (int k = i; k <= j; k++) {
-                    Db.Event e = day.get(k);
-                    int lane = 0;
-                    while (lane < laneEnds.size()
-                            && laneEnds.get(lane) > e.startMin) lane++;
-                    if (lane == laneEnds.size()) laneEnds.add(eventEnd(e));
-                    else laneEnds.set(lane, eventEnd(e));
-                    lanes.put(e, new int[]{lane, 1});
-                }
-                for (int k = i; k <= j; k++) {
-                    lanes.get(day.get(k))[1] = laneEnds.size();
-                }
-                i = j + 1;
-            }
-            for (final Db.Event e : day) {
-                int end = eventEnd(e);
-                int[] colors = Theme.COURSE_COLORS[
-                        Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
-                LinearLayout block = Ui.column(this);
-                block.setBackground(Ui.glassTint(this, 14, colors[0],
-                        Color.argb(190, Color.red(colors[1]),
-                                Color.green(colors[1]),
-                                Color.blue(colors[1]))));
-                block.setPadding(Ui.dpi(this, geom.blockPadDp),
-                        Ui.dpi(this, geom.compact ? 3 : 6),
-                        Ui.dpi(this, geom.blockPadDp),
-                        Ui.dpi(this, geom.compact ? 3 : 6));
-                TextView nm = Ui.text(this, e.title, geom.nameSp, colors[1], true);
-                nm.setMaxLines(geom.compact ? 2 : 3);
-                nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                block.addView(nm);
-                String meta = Db.fmtMin(e.startMin) + "-" + Db.fmtMin(end);
-                if (!e.place.isEmpty()
-                        && (!geom.compact || end - e.startMin >= 100)) {
-                    meta += "\n" + e.place;
-                }
-                TextView mt = Ui.text(this, meta, geom.metaSp, colors[1], false);
-                mt.setMaxLines(geom.compact ? 2 : 3);
-                block.addView(mt);
-                int eStart = Math.max(dayStart,
-                        Math.min(dayEnd - 30, e.startMin));
-                int eEnd = Math.max(eStart + 30, Math.min(dayEnd, end));
-                int top = Math.round((eStart - dayStart) * pxPerMin);
-                int height = Math.max(Ui.dpi(this, geom.compact ? 34 : 52),
-                        Math.round((eEnd - eStart) * pxPerMin)
-                                - Ui.dpi(this, 4));
-                int[] laneInfo = lanes.get(e);
-                int lane = laneInfo == null ? 0 : laneInfo[0];
-                int laneCount = laneInfo == null ? 1 : laneInfo[1];
-                int laneW = colW / laneCount;
-                FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-                        laneW - Ui.dpi(this, 6), height);
-                blp.leftMargin = gutterW + (wd - 1) * colW
-                        + lane * laneW + Ui.dpi(this, 3);
-                blp.topMargin = top + Ui.dpi(this, 2);
-                grid.addView(block, blp);
-                Glass.applyPressFeedback(block);
-                block.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { editEvent(e); }
-                });
-                block.setOnLongClickListener(new View.OnLongClickListener() {
-                    @Override public boolean onLongClick(View v) {
-                        confirmDelete("删除日程",
-                                "确定删除「" + e.title + "」吗？",
-                                new Runnable() {
-                                    @Override public void run() {
-                                        db.deleteEvent(e.id);
-                                        changed();
-                                    }
-                                });
-                        return true;
+        boolean isToday = selWd == todayWd;
+        boolean isPastDay = selWd < todayWd;
+        List<Db.Event> day = new ArrayList<>();
+        day.addAll(allDay.get(selWd));
+        List<Db.Event> dayTimed = new ArrayList<>(timed.get(selWd));
+        java.util.Collections.sort(dayTimed,
+                new java.util.Comparator<Db.Event>() {
+                    @Override public int compare(Db.Event x, Db.Event y) {
+                        return Integer.compare(x.startMin, y.startMin);
                     }
                 });
-            }
+        day.addAll(dayTimed);
+
+        // Resident timeline (user): 06:00-24:00, one row per
+        // hour, always shown whether or not the day has events.
+        // Time on the left, light-purple dashed line across,
+        // coloured card in the row where an event starts.
+        // True long-press (650ms) on an hour row adds an event
+        // at that hour; tap a card to edit, long-press to delete.
+        LinearLayout list = Ui.column(this);
+        Ui.margins(list, this, 0, 8, 0, 0);
+        if (isPastDay) list.setAlpha(0.65f);
+        final String fDate = dateStrs[selWd];
+
+        // All-day events sit above the timeline.
+        for (Db.Event e : allDay.get(selWd)) {
+            LinearLayout row = Ui.row(this);
+            row.setGravity(Gravity.TOP);
+            TextView t = Ui.text(this, "全天", 13,
+                    eventKindColors(e)[1], true);
+            t.setGravity(Gravity.RIGHT);
+            t.setPadding(0, Ui.dpi(this, 12), 0, 0);
+            row.addView(t, Ui.lp(Ui.dpi(this, 52), -2));
+            LinearLayout right = Ui.column(this);
+            Ui.margins(right, this, 12, 0, 0, 0);
+            right.addView(new DashedLineView(this, Theme.PURPLE_LIGHT),
+                    Ui.lp(-1, Ui.dpi(this, 10)));
+            right.addView(eventCard(e, isPastDay));
+            row.addView(right, Ui.lp(0, -2, 1));
+            list.addView(row);
         }
 
-        // Long-press blank space: add an event at that weekday +
-        // time (snapped to 30 minutes), with haptic + cell
-        // highlight feedback (v0.9; plain taps no longer add, so
-        // scrolling never triggers the form by accident). Event
-        // blocks consume their own touches (tap edit/long-press
-        // delete) and never reach this listener.
-        final int fDayStart = dayStart, fDayEnd = dayEnd;
-        final float fPxPerMin = pxPerMin;
-        final int fGutter = gutterW, fColW = colW;
-        final String[] fDateStrs = dateStrs;
-        final FrameLayout fGrid = grid;
-        final float[] downAt = new float[2];
-        final boolean[] longFired = {false};
-        // v0.12 bug fix: the finger must still be down when the
-        // timer fires. The old listener returned false on
-        // ACTION_DOWN, so the grid never received ACTION_UP and
-        // the pending timer was never cancelled — a light tap
-        // added an event ~650ms later.
-        final boolean[] pressing = {false};
-        final View[] highlight = {null};
-        final long[] pressStartMs = {0};
-        // v0.11: >0.5s hold required (650ms) with a visible
-        // progress highlight so a scroll / stray touch never
-        // opens the form by accident.
-        final Runnable[] pressProgress = new Runnable[1];
-        pressProgress[0] = new Runnable() {
-            @Override public void run() {
-                if (highlight[0] == null || longFired[0]
-                        || !pressing[0]) return;
-                float p = Math.min(1f, (System.currentTimeMillis()
-                        - pressStartMs[0]) / 650f);
-                highlight[0].setAlpha(0.25f + 0.75f * p);
-                float sc = 0.94f + 0.06f * p;
-                highlight[0].setScaleX(sc);
-                highlight[0].setScaleY(sc);
-                if (p < 1f) fGrid.postDelayed(pressProgress[0], 33);
-            }
-        };
-        final Runnable longPress = new Runnable() {
-            @Override public void run() {
-                if (!pressing[0]) return; // released already
-                if (System.currentTimeMillis() - pressStartMs[0]
-                        < 650) return;
-                float x = downAt[0], y = downAt[1];
-                if (x < fGutter) return;
-                int wd = (int) ((x - fGutter) / fColW) + 1;
-                if (wd < 1 || wd > 7) return;
-                int minute = fDayStart + Math.round(y / fPxPerMin);
-                minute = Math.round(minute / 30f) * 30;
-                minute = Math.max(fDayStart,
-                        Math.min(fDayEnd - 30, minute));
-                longFired[0] = true;
-                fGrid.removeCallbacks(pressProgress[0]);
-                fGrid.performHapticFeedback(
-                        android.view.HapticFeedbackConstants.LONG_PRESS);
-                // The progress highlight is already on the cell;
-                // snap it to full strength briefly.
-                if (highlight[0] != null) {
-                    highlight[0].setAlpha(1f);
-                    highlight[0].setScaleX(1f);
-                    highlight[0].setScaleY(1f);
-                }
-                final int fMinute = minute;
-                final String fDate = fDateStrs[wd];
-                toast(WD_NAMES[wd] + " " + Db.fmtMin(fMinute)
-                        + " · 添加日程");
-                fGrid.postDelayed(new Runnable() {
-                    @Override public void run() {
-                        if (highlight[0] != null) {
-                            fGrid.removeView(highlight[0]);
-                            highlight[0] = null;
-                        }
-                        editEvent(null, fDate, fMinute);
-                    }
-                }, 260);
-            }
-        };
-        grid.setOnTouchListener(new View.OnTouchListener() {
-            @Override public boolean onTouch(View v,
-                    android.view.MotionEvent ev) {
-                switch (ev.getActionMasked()) {
-                    case android.view.MotionEvent.ACTION_DOWN:
-                        downAt[0] = ev.getX();
-                        downAt[1] = ev.getY();
-                        longFired[0] = false;
-                        pressing[0] = true;
-                        // Consume the gesture so UP/CANCEL reach
-                        // us and can cancel the timer; release the
-                        // intercept lock once the finger moves far
-                        // enough to be a scroll (below).
-                        if (v.getParent() != null) {
-                            v.getParent()
-                                    .requestDisallowInterceptTouchEvent(
-                                            true);
-                        }
-                        v.removeCallbacks(longPress);
-                        v.removeCallbacks(pressProgress[0]);
-                        if (highlight[0] != null) {
-                            fGrid.removeView(highlight[0]);
-                            highlight[0] = null;
-                        }
-                        if (ev.getX() >= fGutter) {
-                            // Show the target cell filling up while
-                            // the finger holds; releasing or
-                            // scrolling before 650ms cancels.
-                            int wd0 = (int) ((ev.getX() - fGutter)
-                                    / fColW) + 1;
-                            if (wd0 >= 1 && wd0 <= 7) {
-                                int min0 = fDayStart + Math.round(
-                                        ev.getY() / fPxPerMin);
-                                min0 = Math.max(fDayStart, Math.min(
-                                        fDayEnd - 30,
-                                        Math.round(min0 / 30f) * 30));
-                                View hl = new View(MainActivity.this);
-                                hl.setBackground(Glass.drawable(
-                                        MainActivity.this, 12,
-                                        Color.argb(90, 124, 92, 181),
-                                        true));
-                                FrameLayout.LayoutParams hlp =
-                                        new FrameLayout.LayoutParams(
-                                                fColW - Ui.dpi(
-                                                        MainActivity.this, 6),
-                                                Math.round(60 * fPxPerMin));
-                                hlp.leftMargin = fGutter + (wd0 - 1)
-                                        * fColW + Ui.dpi(
-                                                MainActivity.this, 3);
-                                hlp.topMargin = Math.round(
-                                        (min0 - fDayStart) * fPxPerMin);
-                                hl.setAlpha(0.25f);
-                                fGrid.addView(hl, hlp);
-                                highlight[0] = hl;
-                                pressStartMs[0] =
-                                        System.currentTimeMillis();
-                                v.postDelayed(pressProgress[0], 33);
-                                v.postDelayed(longPress, 650);
-                            }
-                        }
-                        // Must return true: returning false here
-                        // meant UP never arrived and a light tap
-                        // still fired the timer (v0.12 fix).
-                        return true;
-                    case android.view.MotionEvent.ACTION_MOVE:
-                        if (pressing[0]
-                                && (Math.abs(ev.getX() - downAt[0])
-                                        > Ui.dp(MainActivity.this, 14)
-                                || Math.abs(ev.getY() - downAt[1])
-                                        > Ui.dp(MainActivity.this, 14))) {
-                            // It's a scroll, not a hold: cancel
-                            // and hand the gesture to the scrollers.
-                            pressing[0] = false;
-                            v.removeCallbacks(longPress);
-                            v.removeCallbacks(pressProgress[0]);
-                            if (!longFired[0] && highlight[0] != null) {
-                                fGrid.removeView(highlight[0]);
-                                highlight[0] = null;
-                            }
-                            if (v.getParent() != null) {
-                                v.getParent()
-                                        .requestDisallowInterceptTouchEvent(
-                                                false);
-                            }
-                        }
-                        return true;
-                    case android.view.MotionEvent.ACTION_UP:
-                    case android.view.MotionEvent.ACTION_CANCEL:
-                        pressing[0] = false;
-                        v.removeCallbacks(longPress);
-                        v.removeCallbacks(pressProgress[0]);
-                        if (!longFired[0] && highlight[0] != null) {
-                            fGrid.removeView(highlight[0]);
-                            highlight[0] = null;
-                        }
-                        return true;
-                    default:
-                        return false;
-                }
-            }
-        });
+        for (int hour = 6; hour <= 24; hour++) {
+            final int fHour = hour;
+            boolean nowHour = isToday && nowMin >= hour * 60
+                    && nowMin < (hour + 1) * 60;
+            LinearLayout row = Ui.row(this);
+            row.setGravity(Gravity.TOP);
+            TextView t = Ui.text(this,
+                    String.format("%02d:00", hour), 13,
+                    nowHour ? Theme.ACCENT_PINK : Theme.INK_SECONDARY,
+                    nowHour);
+            t.setGravity(Gravity.RIGHT);
+            t.setPadding(0, Ui.dpi(this, 3), 0, 0);
+            row.addView(t, Ui.lp(Ui.dpi(this, 52), -2));
 
-        // Extra bottom room so the last time label (e.g. 00:00)
-        // is fully visible instead of clipped (v0.9).
-        gridWrap.addView(grid, Ui.lp(gutterW + colW * 7,
-                gridH + Ui.dpi(this, 30)));
-        hscroll.addView(gridWrap);
-        Ui.margins(hscroll, this, 0, 16, 0, 0);
-        page.addView(hscroll);
-
-        if (weekCount == 0) {
-            LinearLayout c = card();
-            c.addView(emptyHint("本周还没有日程\n长按表格空白处或点右上角「添加」记一个"));
-            page.addView(c);
+            LinearLayout right = Ui.column(this);
+            Ui.margins(right, this, 12, 0, 0, 0);
+            right.addView(new DashedLineView(this,
+                    nowHour ? Theme.ACCENT_PINK : Theme.PURPLE_LIGHT),
+                    Ui.lp(-1, Ui.dpi(this, 10)));
+            boolean any = false;
+            for (Db.Event e : dayTimed) {
+                int eh = e.startMin / 60;
+                if (eh < 6) eh = 6;
+                if (eh > 24) eh = 24;
+                if (eh != hour) continue;
+                any = true;
+                boolean past = isPastDay
+                        || (isToday && eventEnd(e) <= nowMin);
+                right.addView(eventCard(e, past));
+            }
+            if (!any) {
+                View blank = new View(this);
+                right.addView(blank, Ui.lp(-1, Ui.dpi(this, 34)));
+            }
+            row.addView(right, Ui.lp(0, -2, 1));
+            // Long-press an hour row: add at that hour (24:00
+            // row adds at 23:00 so the form stays valid).
+            attachTrueLongPress(row, new Runnable() {
+                @Override public void run() {
+                    toast(WD_NAMES[selWd] + " · 添加日程");
+                    editEvent(null, fDate,
+                            Math.min(fHour, 23) * 60);
+                }
+            }, null, true);
+            list.addView(row);
         }
+        panel.addView(list);
+
         TextView tip = Ui.text(this,
-                landscape ? "点日程块编辑，长按删除 · 长按空白处添加"
-                        : "左右滑动查看整周 · 上下滑动查看全天 · 长按空白处添加",
+                "点日期切换 · 点卡片编辑 · 长按卡片删除 · 长按时间行添加",
                 12, Theme.INK_TERTIARY, false);
         tip.setGravity(Gravity.CENTER);
-        Ui.margins(tip, this, 0, 12, 0, 0);
+        Ui.margins(tip, this, 0, 10, 0, 0);
         page.addView(tip);
+    }
+
+    /** Card colours by event kind (user reference): 组会 purple,
+     *  讲座 amber/yellow, 作业/DDL pink, else rotating palette. */
+    private int[] eventKindColors(Db.Event e) {
+        String t = e.title + e.note;
+        if (t.contains("组会") || t.contains("会议") || t.contains("meeting")
+                || t.contains("Meeting")) {
+            return new int[]{Color.rgb(226, 216, 246),
+                    Color.rgb(74, 44, 128)};
+        }
+        if (t.contains("讲座") || t.contains("lecture")
+                || t.contains("Lecture") || t.contains("报告")) {
+            return new int[]{Color.rgb(250, 232, 204),
+                    Color.rgb(166, 104, 24)};
+        }
+        if (t.contains("作业") || t.contains("截止") || t.contains("DDL")
+                || t.contains("ddl") || t.contains("提交")
+                || t.contains("考试")) {
+            return new int[]{Color.rgb(248, 222, 232),
+                    Color.rgb(168, 58, 104)};
+        }
+        return Theme.COURSE_COLORS[
+                Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
+    }
+
+    private String eventKindIcon(Db.Event e) {
+        String t = e.title + e.note;
+        if (t.contains("组会") || t.contains("会议")) return "👥";
+        if (t.contains("讲座") || t.contains("报告")) return "🎤";
+        if (t.contains("作业") || t.contains("截止") || t.contains("DDL")
+                || t.contains("ddl") || t.contains("提交")) return "⏰";
+        if (t.contains("考试")) return "📝";
+        if (t.contains("邮箱") || t.contains("邮件")) return "✉️";
+        return "📌";
+    }
+
+    /** Coloured event card (tap edit, true long-press delete). */
+    private View eventCard(final Db.Event e, boolean past) {
+        int[] colors = eventKindColors(e);
+        LinearLayout cardView = Ui.column(this);
+        if (past) cardView.setAlpha(0.55f);
+        cardView.setBackground(Ui.glassTint(this, 14, colors[0],
+                Color.argb(80, Color.red(colors[1]),
+                        Color.green(colors[1]), Color.blue(colors[1]))));
+        cardView.setElevation(0f);
+        int cp = Ui.dpi(this, 14);
+        cardView.setPadding(cp, Ui.dpi(this, 11), cp, Ui.dpi(this, 11));
+        Ui.margins(cardView, this, 0, 2, 0, 6);
+
+        LinearLayout titleRow = Ui.row(this);
+        TextView icon = Ui.text(this, eventKindIcon(e), 15,
+                colors[1], false);
+        titleRow.addView(icon, Ui.lp(-2, -2));
+        TextView nm = Ui.text(this, e.title, 16, Theme.INK, true);
+        nm.setMaxLines(2);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        Ui.margins(nm, this, 8, 0, 0, 0);
+        titleRow.addView(nm, Ui.lp(0, -2, 1));
+        cardView.addView(titleRow);
+
+        String meta = "";
+        if (e.startMin >= 0) {
+            meta = Db.fmtMin(e.startMin) + " - "
+                    + Db.fmtMin(eventEnd(e));
+        }
+        if (!e.place.isEmpty()) {
+            meta += (meta.isEmpty() ? "" : " · ") + "📍" + e.place;
+        }
+        if (!e.note.isEmpty()) {
+            meta += (meta.isEmpty() ? "" : " · ") + e.note;
+        }
+        if (!meta.isEmpty()) {
+            TextView mt = Ui.text(this, meta, 13,
+                    Theme.INK_SECONDARY, false);
+            mt.setMaxLines(2);
+            mt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            Ui.margins(mt, this, 0, 3, 0, 0);
+            cardView.addView(mt);
+        }
+        final boolean[] suppressClick = {false};
+        cardView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (suppressClick[0]) { suppressClick[0] = false; return; }
+                editEvent(e);
+            }
+        });
+        attachTrueLongPress(cardView, new Runnable() {
+            @Override public void run() {
+                confirmDelete("删除日程",
+                        "确定删除「" + e.title + "」吗？",
+                        new Runnable() {
+                            @Override public void run() {
+                                db.deleteEvent(e.id);
+                                changed();
+                            }
+                        });
+            }
+        }, suppressClick, false);
+        return cardView;
+    }
+
+    /** "现在 HH:mm" row on today's dashed timeline. */
+    private View nowMarkerRow(int nowMin) {
+        LinearLayout row = Ui.row(this);
+        TextView t = Ui.text(this, "现在", 12, Theme.ACCENT_PINK, true);
+        t.setGravity(Gravity.RIGHT);
+        row.addView(t, Ui.lp(Ui.dpi(this, 58), -2));
+        row.addView(new TimelineRailView(this, Theme.ACCENT_PINK,
+                false, false), Ui.lp(Ui.dpi(this, 22), Ui.dpi(this, 30)));
+        View line = new View(this);
+        line.setBackgroundColor(Color.argb(140, 196, 84, 130));
+        Ui.margins(line, this, 6, 0, 0, 0);
+        row.addView(line, Ui.lp(0, Math.max(2, Ui.dpi(this, 2)), 1));
+        TextView clock = Ui.text(this, Db.fmtMin(nowMin), 12,
+                Theme.ACCENT_PINK, true);
+        Ui.margins(clock, this, 8, 0, 0, 0);
+        row.addView(clock, Ui.lp(-2, -2));
+        return row;
+    }
+
+    /** One dashed-timeline row: time | rail | event card. */
+    private View eventTimelineRow(final Db.Event e, boolean first,
+                                  boolean last, boolean past) {
+        int[] colors = Theme.COURSE_COLORS[
+                Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
+        LinearLayout row = Ui.row(this);
+        row.setGravity(Gravity.TOP);
+        if (past) row.setAlpha(0.55f);
+
+        LinearLayout times = Ui.column(this);
+        times.setGravity(Gravity.RIGHT);
+        times.setPadding(0, Ui.dpi(this, 12), 0, 0);
+        if (e.startMin < 0) {
+            TextView t = Ui.text(this, "全天", 14, colors[1], true);
+            t.setGravity(Gravity.RIGHT);
+            times.addView(t, Ui.lp(-1, -2));
+        } else {
+            TextView t = Ui.text(this, Db.fmtMin(e.startMin),
+                    15, colors[1], true);
+            t.setGravity(Gravity.RIGHT);
+            times.addView(t, Ui.lp(-1, -2));
+            TextView t2 = Ui.text(this, Db.fmtMin(eventEnd(e)),
+                    12, Theme.INK_TERTIARY, false);
+            t2.setGravity(Gravity.RIGHT);
+            times.addView(t2, Ui.lp(-1, -2));
+        }
+        row.addView(times, Ui.lp(Ui.dpi(this, 58), -2));
+        row.addView(new TimelineRailView(this, colors[1], first, last),
+                Ui.lp(Ui.dpi(this, 22), -1));
+
+        LinearLayout cardView = Ui.column(this);
+        // Squarer bubbles like the timetable (radius halved).
+        cardView.setBackground(Ui.glassTint(this, 7, colors[0],
+                Color.argb(170, Color.red(colors[1]),
+                        Color.green(colors[1]), Color.blue(colors[1]))));
+        cardView.setElevation(0f);
+        int cp = Ui.dpi(this, 12);
+        cardView.setPadding(cp, Ui.dpi(this, 10), cp, Ui.dpi(this, 10));
+        Ui.margins(cardView, this, 6, 4, 0, 4);
+        TextView nm = Ui.text(this, e.title, 16, Theme.INK, true);
+        nm.setMaxLines(2);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        cardView.addView(nm);
+        String meta = "";
+        if (!e.place.isEmpty()) meta += e.place;
+        if (!e.note.isEmpty()) {
+            meta += (meta.isEmpty() ? "" : " · ") + e.note;
+        }
+        if (!meta.isEmpty()) {
+            TextView mt = Ui.text(this, meta, 13,
+                    Theme.INK_SECONDARY, false);
+            mt.setMaxLines(2);
+            mt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            Ui.margins(mt, this, 0, 2, 0, 0);
+            cardView.addView(mt);
+        }
+        // No applyPressFeedback here: it installs a touch listener
+        // that attachTrueLongPress would replace anyway.
+        final boolean[] suppressClick = {false};
+        cardView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (suppressClick[0]) { suppressClick[0] = false; return; }
+                editEvent(e);
+            }
+        });
+        attachTrueLongPress(cardView, new Runnable() {
+            @Override public void run() {
+                confirmDelete("删除日程",
+                        "确定删除「" + e.title + "」吗？",
+                        new Runnable() {
+                            @Override public void run() {
+                                db.deleteEvent(e.id);
+                                changed();
+                            }
+                        });
+            }
+        }, suppressClick, false);
+        row.addView(cardView, Ui.lp(0, -2, 1));
+        return row;
     }
 
     // ---------- events month view (v0.17) ----------
@@ -1900,8 +2089,8 @@ public class MainActivity extends Activity {
     // today highlighted, other-month days dimmed, holidays labelled.
     // Tap a date -> that day's list below; long-press a date -> add
     // an event on it; swipe left/right on the grid -> change month.
-    // Week view above is unchanged (this-week grid, long-press
-    // blank space to add). The Nylon peek overlay is scheduled by
+    // Week view above is the dashed timeline list. The Nylon
+    // peek overlay is scheduled by
     // showPage for the whole events tab, so it shows in both modes.
 
     /** Week/month capsule toggle under the events header. */
@@ -2317,7 +2506,7 @@ public class MainActivity extends Activity {
                     Math.abs((int) e.id) % Theme.COURSE_COLORS.length];
             LinearLayout row = Ui.row(this);
             row.setElevation(0f);
-            row.setBackground(Ui.glassTint(this, 16, colors[0],
+            row.setBackground(Ui.glassTint(this, 8, colors[0],
                     Color.argb(120, Color.red(colors[1]),
                             Color.green(colors[1]),
                             Color.blue(colors[1]))));
@@ -2768,6 +2957,12 @@ public class MainActivity extends Activity {
     private void formButtons(LinearLayout parent, final Dialog dialog,
                              String saveLabel, final Runnable onSave,
                              final Runnable onDelete) {
+        formButtons(parent, dialog, saveLabel, onSave, onDelete, "取消");
+    }
+
+    private void formButtons(LinearLayout parent, final Dialog dialog,
+                             String saveLabel, final Runnable onSave,
+                             final Runnable onDelete, String cancelLabel) {
         LinearLayout row = Ui.row(this);
         Ui.margins(row, this, 0, 22, 0, 0);
         if (onDelete != null) {
@@ -2782,7 +2977,7 @@ public class MainActivity extends Activity {
             View spacer = new View(this);
             row.addView(spacer, Ui.lp(0, 1, 1));
         } else {
-            TextView cancel = Ui.ghostButton(this, "取消", Theme.INK_SECONDARY);
+            TextView cancel = Ui.ghostButton(this, cancelLabel, Theme.INK_SECONDARY);
             cancel.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { dialog.dismiss(); }
             });
@@ -3275,6 +3470,79 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Automatic update push (v1.21): on launch / return to
+     * foreground, check GitHub Releases (atom channel, formal
+     * releases only — beta tags never prompt) at most once per
+     * calendar day. Silent when up to date or offline; a newer
+     * formal version pops the update dialog. The day is marked
+     * before the request so a failed check does not retry on
+     * every resume. Delayed a few seconds so the dialog lands
+     * after the opening splash instead of on top of it.
+     */
+    private void maybeAutoCheckUpdate() {
+        final android.content.SharedPreferences prefs =
+                getSharedPreferences("update", MODE_PRIVATE);
+        final String today = Db.fmtDate(Calendar.getInstance());
+        if (today.equals(prefs.getString("last_auto_check_day", ""))) {
+            return;
+        }
+        prefs.edit().putString("last_auto_check_day", today).apply();
+        overlayHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                Updater.checkGithub(MainActivity.this,
+                        new Updater.CheckCallback() {
+                    @Override public void onResult(
+                            Updater.UpdateInfo info, boolean hasUpdate) {
+                        if (!hasUpdate || isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        showUpdateDialog(info, null);
+                    }
+
+                    @Override public void onError(String message) {
+                        // Silent: auto check never nags about network.
+                    }
+                });
+            }
+        }, 2500);
+    }
+
+    /** Shared "发现新版本" dialog for manual + automatic checks.
+     *  btn is the settings button to report download progress on,
+     *  or null for the automatic prompt (toast progress). */
+    private void showUpdateDialog(final Updater.UpdateInfo info,
+                                  final TextView btn) {
+        if (updateDialogOpen || isFinishing() || isDestroyed()) return;
+        LinearLayout box = Ui.column(this);
+        box.addView(Ui.text(this, "发现新版本 " + info.versionName,
+                20, Theme.INK, true));
+        if (info.notes != null && !info.notes.trim().isEmpty()) {
+            TextView notes = Ui.text(this, info.notes.trim(), 14,
+                    Theme.INK_SECONDARY, false);
+            notes.setMaxLines(8);
+            Ui.margins(notes, this, 0, 10, 0, 0);
+            box.addView(notes);
+        }
+        final Dialog d = glassDialog(box);
+        updateDialogOpen = true;
+        d.setOnDismissListener(
+                new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(
+                    android.content.DialogInterface dialog) {
+                updateDialogOpen = false;
+            }
+        });
+        formButtons(box, d, "立即更新", new Runnable() {
+            @Override public void run() {
+                d.dismiss();
+                downloadUpdate(btn, info);
+            }
+        }, null, "稍后");
+        d.show();
+    }
+
     /** Settings "检查更新": query GitHub Releases, download and
      *  hand to the system installer when a newer version exists. */
     private void checkForUpdate(final TextView btn) {
@@ -3291,26 +3559,7 @@ public class MainActivity extends Activity {
                             + "）");
                     return;
                 }
-                LinearLayout box = Ui.column(MainActivity.this);
-                box.addView(Ui.text(MainActivity.this,
-                        "发现新版本 " + info.versionName, 20,
-                        Theme.INK, true));
-                if (info.notes != null && !info.notes.trim().isEmpty()) {
-                    TextView notes = Ui.text(MainActivity.this,
-                            info.notes.trim(), 14,
-                            Theme.INK_SECONDARY, false);
-                    notes.setMaxLines(8);
-                    Ui.margins(notes, MainActivity.this, 0, 10, 0, 0);
-                    box.addView(notes);
-                }
-                final Dialog d = glassDialog(box);
-                formButtons(box, d, "下载并安装", new Runnable() {
-                    @Override public void run() {
-                        d.dismiss();
-                        downloadUpdate(btn, info);
-                    }
-                }, null);
-                d.show();
+                showUpdateDialog(info, btn);
             }
 
             @Override public void onError(String message) {
@@ -3323,25 +3572,34 @@ public class MainActivity extends Activity {
 
     private void downloadUpdate(final TextView btn,
                                 Updater.UpdateInfo info) {
-        btn.setEnabled(false);
-        btn.setText("正在下载更新…");
+        if (btn != null) {
+            btn.setEnabled(false);
+            btn.setText("正在下载更新…");
+        } else {
+            toast("正在下载更新…");
+        }
         Updater.download(this, info.apkUrl, new Updater.Progress() {
             @Override public void onProgress(int percent) {
+                if (btn == null) return;
                 btn.setText(percent >= 0
                         ? "正在下载更新… " + percent + "%"
                         : "正在下载更新…");
             }
 
             @Override public void onDone(java.io.File apk) {
-                btn.setText("检查更新");
-                btn.setEnabled(true);
+                if (btn != null) {
+                    btn.setText("检查更新");
+                    btn.setEnabled(true);
+                }
                 toast("下载完成，正在打开安装");
                 Updater.installApk(MainActivity.this, apk);
             }
 
             @Override public void onError(String message) {
-                btn.setText("检查更新");
-                btn.setEnabled(true);
+                if (btn != null) {
+                    btn.setText("检查更新");
+                    btn.setEnabled(true);
+                }
                 toast("下载失败：" + message);
             }
         });

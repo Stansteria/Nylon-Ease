@@ -656,6 +656,10 @@ public final class Glass {
 
         private boolean flowing;
         private long lastFrameNs;
+        // Pure time-driven constant speed: phase is derived from
+        // absolute frame time, never from scroll position/speed.
+        private long flowStartNs;
+        private float flowStartPhase;
         private WeakReference<View> hostRef;
         private View.OnAttachStateChangeListener attachListener;
         private final Choreographer.FrameCallback frameCallback =
@@ -668,20 +672,16 @@ public final class Glass {
                             return;
                         }
                         if (!host.isAttachedToWindow()) return; // attach listener resumes
-                        // v0.7: throttle (~9fps since v0.10 energy pass). Invalidating the big
-                        // hero oval every display frame made the whole
-                        // screen feel like it was constantly refreshing.
-                        if (lastFrameNs != 0L
-                                && frameTimeNs - lastFrameNs < 110_000_000L) {
-                            Choreographer.getInstance().postFrameCallback(this);
-                            return;
+                        if (flowStartNs == 0L) {
+                            flowStartNs = frameTimeNs;
+                            flowStartPhase = phase;
                         }
-                        if (lastFrameNs != 0L) {
-                            double dt = (frameTimeNs - lastFrameNs) / 1e9;
-                            if (dt > 0.05) dt = 0.05;
-                            setPhase(phase + (float) (dt / PERIOD_SECONDS));
-                        }
+                        double elapsed = (frameTimeNs - flowStartNs) / 1e9;
+                        float p = flowStartPhase
+                                + (float) (elapsed / PERIOD_SECONDS);
+                        phase = p - (float) Math.floor(p);
                         lastFrameNs = frameTimeNs;
+                        invalidateSelf();
                         Choreographer.getInstance().postFrameCallback(this);
                     }
                 };
@@ -710,6 +710,9 @@ public final class Glass {
         /** Flow position, 0..1 (wraps). Drives the sweep-gradient rotation. */
         public void setPhase(float phase) {
             this.phase = phase - (float) Math.floor(phase);
+            // Re-anchor so time-driven flow continues from here.
+            flowStartPhase = this.phase;
+            flowStartNs = lastFrameNs;
             invalidateSelf();
         }
 
@@ -723,6 +726,7 @@ public final class Glass {
             if (flowing || host == null) return;
             flowing = true;
             lastFrameNs = 0L;
+            flowStartNs = 0L;
             hostRef = new WeakReference<View>(host);
             attachListener = new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View v) {

@@ -80,3 +80,23 @@ cusis-week | MATH2010E | 4 | 08:30 | 10:15 | LadyShawBldgLT5 | Lecture
 cusis-week | MATH1030FT04 | 4 | 10:30 | 11:15 | YasumotoIntlAcadParkLT6 | Interactive Tutorial
 cusis-week | MATH1030F | 4 | 11:30 | 12:15 | YasumotoIntlAcadParkLT6 | Lecture
 cusis-week | STAT2001C | 4 | 13:30 | 14:15 | ScienceCentreL1 | Lecture
+# WakeUp dark-mode timetable app screenshot (CUHK-SZ): black background,
+# pastel cells, period numbers + times on the left, weekday header with
+# dates, green + FAB occluding Fri evening cell.
+wakeup-dark | DAI1000 | 1 | 08:30 | 09:20 | 208
+wakeup-dark | CSC1001 | 1 | 13:30 | 14:50 | TeachingB201
+wakeup-dark | MAT2040 | 2 | 08:30 | 09:50 | ComplexC201
+wakeup-dark | ENG1001 | 2 | 10:30 | 11:50 | TeachingD113
+wakeup-dark | CHI1000 | 2 | 13:30 | 14:50 | TeachingC109
+wakeup-dark | MAT1001 | 2 | 15:30 | 17:20 | ComplexC301
+wakeup-dark | CSC1001 | 3 | 13:30 | 14:50 | TeachingB201
+wakeup-dark | PED1104 | 3 | 15:30 | 17:20 | Sportscomplex301
+wakeup-dark | CSC1001 | 3 | 18:00 | 18:50 | TeachingD414
+wakeup-dark | MAT2040 | 3 | 19:00 | 19:50 | TeachingB301
+wakeup-dark | MAT2040 | 4 | 08:30 | 09:50 | ComplexC201
+wakeup-dark | ENG1001 | 4 | 10:30 | 11:50 | TeachingD113
+wakeup-dark | CHI1000 | 4 | 13:30 | 14:50 | TeachingC109
+wakeup-dark | MAT1001 | 4 | 15:30 | 17:20 | ComplexC301
+wakeup-dark | DDA1000 | 5 | 13:30 | 14:20 | TC302
+wakeup-dark | CEC1000 | 5 | 14:30 | 17:20 | ComplexC303
+wakeup-dark | MAT1001 | 5 | 19:00 | 20:20 | C106

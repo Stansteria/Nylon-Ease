@@ -17,7 +17,7 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/lzg/studentschedule/TimetableParser.java \
   test/FixtureTest.java
 
-for name in cuhk-english week7-chinese week11-chinese cuhksz-sis-fullscreen cusis-week; do
+for name in cuhk-english week7-chinese week11-chinese cuhksz-sis-fullscreen cusis-week wakeup-dark; do
   img="test-fixtures/$name.jpg"
   out="build/fixture-out/$name"
   mkdir -p "$out"

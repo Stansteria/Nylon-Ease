@@ -256,6 +256,25 @@ public final class BlockDetector {
             gridBottom = Math.max(gridBottom, b.bottom);
         }
         int medW = median(ws), medH = median(hs);
+        // Relaxed blocks that directly share a column/row centre with a
+        // strict block anchor their column/row as part of the grid. A
+        // whole pale column (e.g. Tue/Thu pastel cells on a dark
+        // background, chroma below the strict threshold) may contain
+        // no strict block at all, yet its afternoon cells share a row
+        // with strict cells; the morning cells in that column then
+        // align through their column peers instead of being dropped.
+        List<Block> anchors = new ArrayList<>();
+        for (Block r : relaxed) {
+            if (r.width() < 0.65 * medW || r.width() > 1.5 * medW) continue;
+            if (r.height() < 0.45 * medH || r.height() > 2.4 * medH) continue;
+            for (Block s : strict) {
+                if (Math.abs(r.cx() - s.cx()) <= 0.5 * medW
+                        || Math.abs(r.cy() - s.cy()) <= 0.5 * medH) {
+                    anchors.add(r);
+                    break;
+                }
+            }
+        }
         for (Block r : relaxed) {
             if (r.width() < 0.65 * medW || r.width() > 1.5 * medW) continue;
             if (r.height() < 0.45 * medH || r.height() > 2.4 * medH) continue;
@@ -286,6 +305,15 @@ public final class BlockDetector {
                 if ((double) ix * iy >= 0.75 * s.width() * s.height()
                         && s.width() * s.height() < r.width() * r.height()) {
                     fragments.add(s);
+                }
+            }
+            if (!aligned) {
+                for (Block a : anchors) {
+                    if (a != r && (Math.abs(r.cx() - a.cx()) <= 0.5 * medW
+                            || Math.abs(r.cy() - a.cy()) <= 0.5 * medH)) {
+                        aligned = true;
+                        break;
+                    }
                 }
             }
             // A relaxed block that duplicates one strict block adds

@@ -331,13 +331,39 @@ public final class IconSwitcher {
                 ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         arm(ctx, am, 6001, at);
+        // Dual insurance (v1.20 beta, phone icon late at 11:41):
+        // setAlarmClock is the one alarm class Doze/OEM savers may
+        // not defer at all. Same boundary, separate PendingIntent;
+        // whichever fires first flips the icon, the rest no-op.
+        armAlarmClock(ctx, am, at);
         // Backups in case an OEM battery saver drops or indefinitely
-        // defers the first alarm: +2min, then +15min (v0.17). Each
-        // firing re-calibrates (write-only-on-mismatch) and re-arms
-        // the following boundary, so extra firings are harmless.
-        arm(ctx, am, 6002, at + 120_000L);
+        // defers the first alarm: +1/+5/+15min. Each firing
+        // re-calibrates (write-only-on-mismatch) and re-arms the
+        // following boundary, so extra firings are harmless.
+        arm(ctx, am, 6002, at + 60_000L);
+        arm(ctx, am, 6004, at + 300_000L);
         arm(ctx, am, 6003, at + 900_000L);
         armedBoundaryMs = at;
+    }
+
+    /** Alarm-clock-class alarm for the boundary (never deferred). */
+    private static void armAlarmClock(Context ctx, AlarmManager am,
+                                      long at) {
+        try {
+            Intent intent = new Intent(ctx, IconSwitchReceiver.class);
+            intent.setAction("com.lzg.studentschedule.ICON_SWITCH");
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, 6000,
+                    intent, PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_IMMUTABLE);
+            Intent show = new Intent(ctx, MainActivity.class);
+            PendingIntent showPi = PendingIntent.getActivity(ctx, 6000,
+                    show, PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_IMMUTABLE);
+            am.setAlarmClock(
+                    new AlarmManager.AlarmClockInfo(at, showPi), pi);
+        } catch (Exception ignored) {
+            // Exact+allowWhileIdle above still covers the boundary.
+        }
     }
 
     private static void arm(Context ctx, AlarmManager am,

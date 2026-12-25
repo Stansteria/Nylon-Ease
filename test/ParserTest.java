@@ -608,6 +608,32 @@ public class ParserTest {
         check("device bldg402 stays room", g6.room.equals(
                 "Wu Ho Man Yuen Bldg 402"));
 
+        // --- WakeUp dark-mode cells: wrapped course number, wrapped
+        // room words, Chinese room under an English code.
+        Candidate w1 = TimetableParser.parseBlockText(
+                "MAT 204\n0\nTeaching\nco\nmplex\nC201");
+        check("wakeup wrapped number", w1.name.equals("MAT 2040"));
+        check("wakeup wrapped room", w1.room.equals(
+                "Teaching Complex C201"));
+        Candidate w2 = TimetableParser.parseBlockText(
+                "ENG 100\n1\nTeaching D1\n13");
+        check("wakeup eng number", w2.name.equals("ENG 1001"));
+        check("wakeup eng room D113", w2.room.equals("Teaching D113"));
+        Candidate w3 = TimetableParser.parseBlockText(
+                "DAI 1000\n张灵斌楼20\n8");
+        check("wakeup chinese room", w3.room.equals("张灵斌楼208"));
+        Candidate w4 = TimetableParser.parseBlockText(
+                "PED 1104\nSports\ncom\nplex3\n301");
+        check("wakeup sports room", w4.room.contains("Sports Complex")
+                && w4.room.contains("301"));
+
+        Candidate w5 = TimetableParser.parseBlockText("DDA\nTC302");
+        check("wakeup bare subject name", w5.name.equals("DDA"));
+        check("wakeup bare subject room", w5.room.equals("TC302"));
+        Candidate w6 = TimetableParser.parseBlockText("MAT1001\ngC\n+");
+        check("wakeup fab noise not section",
+                w6.name.equals("MAT 1001"));
+
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " FAILURES");
         if (failures > 0) System.exit(1);
     }

@@ -60,6 +60,11 @@ public final class AnonymousStats {
     /** Fire-and-forget daily ping; safe to call on every launch/resume. */
     public static void ping(final Context ctx) {
         final Context app = ctx.getApplicationContext();
+        // Beta builds never report (author's rule): the dashboard
+        // only ever shows formal releases.
+        if (currentVersion(app).toLowerCase(Locale.US).contains("beta")) {
+            return;
+        }
         // Cheap same-day check on the calling thread so onResume
         // doesn't spawn a thread every time after success.
         SharedPreferences prefs = app.getSharedPreferences(
@@ -106,6 +111,7 @@ public final class AnonymousStats {
                 PREFS, Context.MODE_PRIVATE);
         String today = today();
         String version = currentVersion(app);
+        if (version.toLowerCase(Locale.US).contains("beta")) return;
         if (today.equals(prefs.getString(KEY_LAST_DAY, ""))
                 && version.equals(
                         prefs.getString(KEY_LAST_VERSION, ""))) return;

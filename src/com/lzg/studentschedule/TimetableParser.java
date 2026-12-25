@@ -427,7 +427,12 @@ return c;
             List<Integer> starts = new ArrayList<>(); // y of each course start line
             for (int i = 0; i < inside.size(); i++) {
                 String t = inside.get(i).text.trim();
-                if (isCodeLine(t)) {
+                // A room code ("TC302") right after a bare subject
+                // line ("DDA", its number wrapped/lost) is that
+                // course's room, not a new stacked course.
+                boolean afterBareSubject = i > 0 && inside.get(i - 1)
+                        .text.trim().matches("[A-Z]{2,5}");
+                if (isCodeLine(t) && !afterBareSubject) {
                     starts.add(inside.get(i).top);
                 } else if (i > 0 && isStackedStart(inside, i)) {
                     starts.add(inside.get(i).top);
@@ -1048,6 +1053,22 @@ return c;
             c.endMin = fuzzyTime[1];
         }
 
+        // Bare known subject with its number wrapped away and only a
+        // room code below ("DDA" / "TC302"): the room code must not
+        // be mistaken for the course code.
+        if (lines.size() >= 2 && lines.get(0).trim().matches("[A-Z]{2,5}")) {
+            boolean knownSubject = false;
+            for (String s : SUBJECT_CODES) {
+                if (s.equals(lines.get(0).trim())) knownSubject = true;
+            }
+            if (knownSubject && looksLikeRoom(lines.get(1).trim())) {
+                c.name = lines.get(0).trim();
+                c.room = normaliseEnglishRoom(joinSpace(
+                        lines.subList(1, lines.size())));
+                return c;
+            }
+        }
+
         // English course-code style: CODE 1234 - SEC / Type / time / place.
         // The code line is usually first, but crop OCR may put a stray
         // line above it; search the first few lines.
@@ -1078,8 +1099,22 @@ return c;
                 }
             }
             int startLine = codeLine + 1;
+            // Narrow dark-mode cells wrap the course number:
+            // "MAT 204" / "0" / room. A lone digit line after a
+            // 3-digit number is its last digit, not room text.
+            if ((sec == null || sec.isEmpty())
+                    && normaliseDigits(code.group(2)).length() == 3
+                    && lines.size() > startLine
+                    && lines.get(startLine).trim()
+                            .matches("[0-9OoQIl|]")) {
+                name.append(normaliseDigits(lines.get(startLine).trim()));
+                startLine++;
+            }
+            // Section continuation must read as printed (upper-case);
+            // a mixed-case fragment ("gC" from an occluding FAB) is
+            // noise, not a section.
             if ((sec == null || sec.isEmpty()) && lines.size() > startLine
-                    && lines.get(startLine).trim().toUpperCase()
+                    && lines.get(startLine).trim()
                             .matches("[A-Z]{1,3}[0-9OoQIl|]{0,2}")) {
                 name.append('-').append(normaliseSection(
                         lines.get(startLine).trim()));
@@ -1087,6 +1122,9 @@ return c;
             }
             for (int i = startLine; i < lines.size(); i++) {
                 String t = lines.get(i);
+                // Occlusion fragments ("gC", "+") are not room text.
+                if (t.matches("[^A-Za-z0-9\\u4e00-\\u9fa5]+")
+                        || t.matches("[a-z][A-Z]")) continue;
                 if (extractFuzzyTimeRange(t) != null
                         && t.replaceAll("[0-9OoQIl|Ss:;.\\-~ ]", "")
                                 .length() <= 2) continue;
@@ -1101,7 +1139,16 @@ return c;
                 rest.add(t);
             }
             c.name = name.toString().trim();
-            c.room = normaliseEnglishRoom(joinSpace(rest));
+            String restJoined = joinSpace(rest);
+            // Chinese room under an English code ("张灵斌楼20"/"8"):
+            // the English room normaliser would strip the Han
+            // characters and leave bare digit fragments.
+            if (restJoined.matches(".*[\\u4e00-\\u9fa5].*")
+                    && !restJoined.matches(".*[A-Za-z]{3,}.*")) {
+                c.room = cleanRoom(joinNoSpace(rest));
+            } else {
+                c.room = normaliseEnglishRoom(restJoined);
+            }
             return c;
         }
 
@@ -1165,6 +1212,12 @@ return c;
         // IntI; the canonical room spelling is "Intl".
         s = s.replaceAll("(?i)\\bInt['’]?[i1l]\\b", "Intl");
         s = s.replaceAll("(?i)\\bB1dg\\b", "Bldg");
+        // Narrow cells wrap room words mid-word: "Teaching co /
+        // mplex C201", "Sports com / plex301".
+        s = s.replaceAll("(?i)\\b(co|com)\\s+(mplex|plex)", "Complex");
+        s = s.replaceAll("(?i)\\b(Teach|Teachi)\\s+(ng)\\b", "Teaching");
+        // Wrapped room number: "Teaching D1 / 13" is D113.
+        s = s.replaceAll("\\b([A-Z])([0-9])\\s+([0-9]{2})\\b", "$1$2$3");
         // Glued camel-case words: "LeeShauKee" -> "Lee Shau Kee",
         // "AcadParkLT6" -> "Acad Park LT6", "ManYuen" -> "Man Yuen".
         s = s.replaceAll("([a-z])([A-Z])", "$1 $2");
@@ -2155,7 +2208,12 @@ return c;
             BlockDetector.Block blk = blocks.get(i);
             List<OcrLine> inside = new ArrayList<>();
             for (OcrLine l : wholeLines) {
-                if (l.cy() < blk.top || l.cy() > blk.bottom
+                // Vertical overlap, not centre-in: a block clipped
+                // by an occluding FAB can start just below its own
+                // first text line's centre.
+                int vOverlap = Math.min(l.bottom, blk.bottom)
+                        - Math.max(l.top, blk.top);
+                if (vOverlap < 0.4 * Math.max(1, l.bottom - l.top)
                         || l.text.trim().isEmpty()) continue;
                 int overlap = Math.min(l.right, blk.right)
                         - Math.max(l.left, blk.left);
@@ -2220,6 +2278,7 @@ return c;
                 base = insideText; other = cropText;
             }
             text = base;
+            String digitFixName = null;
             if (!other.trim().isEmpty()
                     && countCodeLines(base) <= 1
                     && countCodeLines(other) <= 1) {
@@ -2235,6 +2294,19 @@ return c;
                 if (baseC.room.isEmpty() && !otherC.room.isEmpty()) {
                     merged.append('\n').append(otherC.room);
                 }
+                // One read wrapped the course number and lost its
+                // last digit ("ENG 100"), the other kept it
+                // ("ENG 1001"): trust the 4-digit read of the same
+                // subject.
+                Matcher bm = Pattern.compile("^([A-Z]+) ([0-9]{3})$")
+                        .matcher(baseC.name);
+                Matcher om = Pattern.compile("^([A-Z]+) ([0-9]{4})$")
+                        .matcher(otherC.name);
+                if (bm.matches() && om.matches()
+                        && bm.group(1).equals(om.group(1))
+                        && om.group(2).startsWith(bm.group(2))) {
+                    digitFixName = otherC.name;
+                }
                 text = merged.toString();
             }
             // One detected block can still hold two stacked courses
@@ -2243,6 +2315,10 @@ return c;
             // the block text at each course-code line instead.
             for (String segment : splitCodeSegments(text)) {
                 Candidate c = parseBlockText(segment);
+                if (digitFixName != null
+                        && c.name.matches("[A-Z]+ [0-9]{3}")) {
+                    c.name = digitFixName;
+                }
                 c.weekday = weekdays[i];
                 c.weekdayInferred = wdInf[i];
                 boolean defaultTime = false;
