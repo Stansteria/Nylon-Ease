@@ -1804,7 +1804,7 @@ public class MainActivity extends Activity {
         // True long-press (650ms) on an hour row adds an event
         // at that hour; tap a card to edit, long-press to delete.
         LinearLayout list = Ui.column(this);
-        Ui.margins(list, this, 0, 8, 0, 0);
+        Ui.margins(list, this, -8, 8, 0, 0);
         if (isPastDay) list.setAlpha(0.65f);
         final String fDate = dateStrs[selWd];
 
@@ -1812,11 +1812,11 @@ public class MainActivity extends Activity {
         for (Db.Event e : allDay.get(selWd)) {
             LinearLayout row = Ui.row(this);
             row.setGravity(Gravity.TOP);
-            TextView t = Ui.text(this, "全天", 13,
+            TextView t = Ui.text(this, "全天", weekGeom().timeSp,
                     eventKindColors(e)[1], true);
-            t.setGravity(Gravity.RIGHT);
+            t.setGravity(Gravity.LEFT);
             t.setPadding(0, Ui.dpi(this, 12), 0, 0);
-            row.addView(t, Ui.lp(Ui.dpi(this, 52), -2));
+            row.addView(t, Ui.lp(Ui.dpi(this, 40), -2));
             LinearLayout right = Ui.column(this);
             Ui.margins(right, this, 12, 0, 0, 0);
             right.addView(new DashedLineView(this, Theme.PURPLE_LIGHT),
@@ -1832,13 +1832,15 @@ public class MainActivity extends Activity {
                     && nowMin < (hour + 1) * 60;
             LinearLayout row = Ui.row(this);
             row.setGravity(Gravity.TOP);
+            // Time hint hugs the left edge at the same size as
+            // the timetable's time labels (user).
             TextView t = Ui.text(this,
-                    String.format("%02d:00", hour), 13,
+                    String.format("%02d:00", hour), weekGeom().timeSp,
                     nowHour ? Theme.ACCENT_PINK : Theme.INK_SECONDARY,
                     nowHour);
-            t.setGravity(Gravity.RIGHT);
+            t.setGravity(Gravity.LEFT);
             t.setPadding(0, Ui.dpi(this, 3), 0, 0);
-            row.addView(t, Ui.lp(Ui.dpi(this, 52), -2));
+            row.addView(t, Ui.lp(Ui.dpi(this, 40), -2));
 
             LinearLayout right = Ui.column(this);
             Ui.margins(right, this, 12, 0, 0, 0);
