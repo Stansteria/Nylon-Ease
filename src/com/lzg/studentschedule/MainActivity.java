@@ -1720,53 +1720,53 @@ public class MainActivity extends Activity {
         }
         final int selWd = weekSelectedWd;
         String[] wdChars = {"", "一", "二", "三", "四", "五", "六", "日"};
-        // White (faint-purple) panel holding the date strip and
-        // the dashed timeline, after the user's reference image:
-        // times on the left, light-purple horizontal dashed lines
-        // across the middle, coloured cards between the dashes.
+        // No panel (user): the week view sits transparently on
+        // the light-purple page background, like the timetable.
         LinearLayout panel = Ui.column(this);
-        panel.setBackground(Ui.glassTint(this, Theme.RADIUS_CARD,
-                Color.rgb(252, 250, 255), Theme.GLASS_BORDER));
         panel.setElevation(0f);
-        int pp = Ui.dpi(this, 14);
-        panel.setPadding(pp, pp, pp, pp);
         Ui.margins(panel, this, 0, 14, 0, 0);
         page.addView(panel);
+        // Date strip exactly like the timetable header (user):
+        // weekday char over date number, no month label, all
+        // seven days always shown (equal adaptive columns).
+        // Selected day = deep-purple pill on the number, same
+        // as "today" in the timetable; today unselected keeps a
+        // deep-purple weekday char.
+        WeekGeom geom = weekGeom();
         LinearLayout strip = Ui.row(this);
         for (int wd = 1; wd <= 7; wd++) {
             final int fWd = wd;
             boolean sel = wd == selWd;
-            boolean sun = wd == 7;
             LinearLayout cell = Ui.column(this);
             cell.setGravity(Gravity.CENTER);
             cell.setElevation(0f);
             cell.setPadding(0, Ui.dpi(this, 4), 0, Ui.dpi(this, 3));
-            if (sel) {
-                cell.setBackground(Ui.glassTint(this, 10,
-                        Color.rgb(155, 126, 217),
-                        Color.rgb(155, 126, 217)));
-            } else {
-                cell.setBackground(Ui.glassTint(this, 10,
-                        Color.rgb(255, 254, 255),
-                        wd == todayWd ? Theme.PURPLE_LIGHT
-                                : Color.argb(140, 196, 182, 224)));
-            }
-            int ink = sel ? Color.WHITE
-                    : sun ? Theme.DANGER : Theme.INK_SECONDARY;
-            TextView w = Ui.text(this, wdChars[wd], 12, ink, false);
+            TextView w = Ui.text(this, wdChars[wd], geom.headSp,
+                    sel || wd == todayWd
+                            ? Theme.PURPLE_DEEP : Theme.INK_TERTIARY,
+                    sel || wd == todayWd);
             w.setGravity(Gravity.CENTER);
-            cell.addView(w, Ui.lp(-2, -2));
+            cell.addView(w, Ui.lp(-1, -2));
             TextView dnum = Ui.text(this,
                     String.valueOf(dates[wd].get(Calendar.DAY_OF_MONTH)),
-                    15, sel ? Color.WHITE
-                            : sun ? Theme.DANGER : Theme.INK, true);
+                    geom.dateSp, sel ? Color.WHITE : Theme.INK_TERTIARY,
+                    sel);
             dnum.setGravity(Gravity.CENTER);
-            cell.addView(dnum, Ui.lp(-2, -2));
+            if (sel) {
+                dnum.setBackground(Glass.drawable(this, 10f,
+                        Theme.PURPLE_DEEP, true));
+                dnum.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 2),
+                        Ui.dpi(this, 8), Ui.dpi(this, 2));
+            }
+            LinearLayout dnWrap = Ui.row(this);
+            dnWrap.setGravity(Gravity.CENTER);
+            dnWrap.addView(dnum, Ui.lp(-2, -2));
+            cell.addView(dnWrap, Ui.lp(-1, -2));
             // Small dot under days that have events.
             boolean has = !allDay.get(wd).isEmpty()
                     || !timed.get(wd).isEmpty();
             TextView dot = Ui.text(this, has ? "●" : " ", 6,
-                    sel ? Color.WHITE : Theme.PURPLE_MID, false);
+                    Theme.PURPLE_MID, false);
             dot.setGravity(Gravity.CENTER);
             cell.addView(dot, Ui.lp(-2, -2));
             cell.setOnClickListener(new View.OnClickListener() {
@@ -1777,7 +1777,6 @@ public class MainActivity extends Activity {
                     showPage(TAB_EVENTS, false);
                 }
             });
-            if (wd > 1) Ui.margins(cell, this, 4, 0, 0, 0);
             strip.addView(cell, Ui.lp(0, -2, 1));
         }
         panel.addView(strip);
@@ -1804,7 +1803,7 @@ public class MainActivity extends Activity {
         // True long-press (650ms) on an hour row adds an event
         // at that hour; tap a card to edit, long-press to delete.
         LinearLayout list = Ui.column(this);
-        Ui.margins(list, this, -8, 8, 0, 0);
+        Ui.margins(list, this, 0, 8, 0, 0);
         if (isPastDay) list.setAlpha(0.65f);
         final String fDate = dateStrs[selWd];
 
@@ -1816,7 +1815,8 @@ public class MainActivity extends Activity {
                     eventKindColors(e)[1], true);
             t.setGravity(Gravity.LEFT);
             t.setPadding(0, Ui.dpi(this, 12), 0, 0);
-            row.addView(t, Ui.lp(Ui.dpi(this, 40), -2));
+            t.setSingleLine(true);
+            row.addView(t, Ui.lp(Ui.dpi(this, 50), -2));
             LinearLayout right = Ui.column(this);
             Ui.margins(right, this, 12, 0, 0, 0);
             right.addView(new DashedLineView(this, Theme.PURPLE_LIGHT),
@@ -1840,7 +1840,8 @@ public class MainActivity extends Activity {
                     nowHour);
             t.setGravity(Gravity.LEFT);
             t.setPadding(0, Ui.dpi(this, 3), 0, 0);
-            row.addView(t, Ui.lp(Ui.dpi(this, 40), -2));
+            t.setSingleLine(true);
+            row.addView(t, Ui.lp(Ui.dpi(this, 50), -2));
 
             LinearLayout right = Ui.column(this);
             Ui.margins(right, this, 12, 0, 0, 0);
