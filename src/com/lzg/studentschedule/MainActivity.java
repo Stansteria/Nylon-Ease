@@ -70,6 +70,16 @@ public class MainActivity extends Activity {
     private View heroView;
     private Glass.GoldFlowDrawable heroGold;
     private FrameLayout rootView;
+    // v1.21 rotation stability: geometry is derived from the
+    // Configuration's screen dp (updated atomically on rotation),
+    // never from rootView's not-yet-relaid-out pixel size. Reading
+    // the stale root size in onConfigurationChanged rebuilt the
+    // grid with portrait geometry in landscape, then a later
+    // rebuild flipped it again — the back-and-forth jumping.
+    private float cfgWidthDp = -1f, cfgHeightDp = -1f;
+    private int lastCfgW = -1, lastCfgH = -1;
+    private ScrollView pageScroll;
+    private int pendingScrollY = -1;
     private final boolean[] enteredTabs = new boolean[5];
     private TextView heroChip;
     private String todaySignature = "";
@@ -247,8 +257,13 @@ public class MainActivity extends Activity {
     @Override public void onConfigurationChanged(
             android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // Rebuild so the timetable grid re-fits width/height to the
-        // new orientation; current tab and data are preserved.
+        int w = newConfig.screenWidthDp, h = newConfig.screenHeightDp;
+        if (w > 0 && h > 0) { cfgWidthDp = w; cfgHeightDp = h; }
+        // Rebuild once per actual size change; duplicate config
+        // callbacks with the same size must not rebuild again.
+        if (w == lastCfgW && h == lastCfgH) return;
+        lastCfgW = w; lastCfgH = h;
+        if (pageScroll != null) pendingScrollY = pageScroll.getScrollY();
         showPage(currentTab, false);
         tabBar.post(new Runnable() {
             @Override public void run() { moveIndicator(currentTab, false); }
@@ -690,6 +705,61 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Timetable purple grid with cute rounded corners (user:
+     *  small rounded corners on all four sides, like Nylon).
+     *  Draws the outer rounded frame plus inner day/hour lines
+     *  with round caps, clipped to the rounded frame so no line
+     *  pokes out of a corner. Sits behind the course blocks;
+     *  the time labels live in the gutter to its left. */
+    private static final class TimetableGridView extends View {
+        private final int colW, gridH;
+        private final float pxPerMin;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        TimetableGridView(android.content.Context c, int colW,
+                          int gridH, float pxPerMin) {
+            super(c);
+            this.colW = colW;
+            this.gridH = gridH;
+            this.pxPerMin = pxPerMin;
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float r = Ui.dp(getContext(), 14);
+            float w = colW * 7f, h = gridH;
+            float inset = Ui.dp(getContext(), 0.8f);
+            android.graphics.RectF frame = new android.graphics.RectF(
+                    inset, inset, w - inset, h - inset);
+            android.graphics.Path clip = new android.graphics.Path();
+            clip.addRoundRect(frame, r, r,
+                    android.graphics.Path.Direction.CW);
+            cv.save();
+            cv.clipPath(clip);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            // Inner vertical day lines.
+            paint.setColor(Color.argb(120, 158, 138, 210));
+            paint.setStrokeWidth(Math.max(1f, Ui.dp(getContext(), 1)));
+            for (int wd = 1; wd < 7; wd++) {
+                float x = wd * colW;
+                cv.drawLine(x, 0, x, h, paint);
+            }
+            // Inner horizontal two-hour lines (06:00 top and
+            // 24:00 bottom are the frame itself).
+            paint.setColor(Color.argb(150, 158, 138, 210));
+            for (int hour = 8; hour < 24; hour += 2) {
+                float y = Math.round((hour * 60 - 360) * pxPerMin);
+                cv.drawLine(0, y, w, y, paint);
+            }
+            cv.restore();
+            // Outer rounded frame, a touch stronger.
+            paint.setColor(Color.argb(190, 140, 118, 200));
+            paint.setStrokeWidth(Ui.dp(getContext(), 1.6f));
+            cv.drawRoundRect(frame, r, r, paint);
+        }
+    }
+
     /**
      * True long-press (v0.11 semantics, reused by the events list):
      * fires only after 650ms of continuous contact; release, cancel
@@ -752,6 +822,7 @@ public class MainActivity extends Activity {
     private float windowWidthDp() {
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
+        if (cfgWidthDp > 0) return cfgWidthDp;
         int wPx = rootView != null && rootView.getWidth() > 0
                 ? rootView.getWidth() : dm.widthPixels;
         return wPx / dm.density;
@@ -761,15 +832,14 @@ public class MainActivity extends Activity {
     private float windowHeightDp() {
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
+        if (cfgHeightDp > 0) return cfgHeightDp;
         int hPx = rootView != null && rootView.getHeight() > 0
                 ? rootView.getHeight() : dm.heightPixels;
         return hPx / dm.density;
     }
 
     private boolean isLandscape() {
-        android.util.DisplayMetrics dm =
-                getResources().getDisplayMetrics();
-        return dm.widthPixels > dm.heightPixels;
+        return windowWidthDp() > windowHeightDp();
     }
 
     /** Page side padding shrinks on narrow phones so content
@@ -804,7 +874,7 @@ public class MainActivity extends Activity {
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
         WeekGeom g = new WeekGeom();
-        g.landscape = dm.widthPixels > dm.heightPixels;
+        g.landscape = windowWidthDp() > windowHeightDp();
         float widthDp = windowWidthDp();
         // v1.21 fix: derive from the actual window width, not
         // dm.widthPixels — on devices where the window is narrower
@@ -815,13 +885,23 @@ public class MainActivity extends Activity {
         int availW = Math.round(widthDp * dm.density)
                 - Ui.dpi(this, sidePadDp * 2);
         // Wider gutter so "HH:00" at timeSp fits whole inside the
-        // white area with margin to spare (38dp clipped the first
-        // digit on the user's phone).
-        float gutterDp = widthDp < 360f ? 42f
-                : widthDp < 600f ? 46f : 54f;
+        // white area with margin to spare. The user's phone is
+        // ~360dp wide with enlarged system font: at 46dp gutter
+        // the label box (gutter-6) was narrower than the scaled
+        // text, and TextView shifted the line left, eating the
+        // first digit ("06:00" -> "6:00"). 52dp + an 8dp left
+        // inset keeps the whole label, leading zero included,
+        // inside the white area even at 1.3x font scale.
+        // v1.21 (user): no white backing, purple grid only, and
+        // the empty gap between the time labels and the grid
+        // halved — gutter 52 -> 42dp on phones (label box 38dp
+        // still fits "06:00" at 1.3x font scale, ~33.8dp).
+        float gutterDp = widthDp < 360f ? 40f
+                : widthDp < 600f ? 42f : 50f;
         g.gutterW = Ui.dpi(this, gutterDp);
         float col7Dp = (availW - g.gutterW) / dm.density / 7f;
-        g.visibleDays = col7Dp >= 64f ? 7 : 5;
+        g.visibleDays = (col7Dp >= 64f
+                || (g.landscape && widthDp >= 560f)) ? 7 : 5;
         g.colW = (availW - g.gutterW) / g.visibleDays;
         float colDp = g.colW / dm.density;
         if (colDp >= 84f) {
@@ -837,24 +917,21 @@ public class MainActivity extends Activity {
             g.nameSp = 10.5f; g.metaSp = 9f; g.headSp = 11f;
             g.dateSp = 13f; g.timeSp = 9.5f; g.blockPadDp = 3f;
         }
-        // v0.16 row-height compression: the old fixed 1.12dp/min
-        // portrait scale made the 06:00-24:00 grid ~1210dp tall,
-        // so a phone showed barely half the day. Now the vertical
-        // scale is derived from the viewport height (minus page
-        // chrome: header, date row, floating bottom bar) so the
-        // whole 18h axis fits on, or nearly on, one screen:
-        //   800dp phone portrait -> ~0.46dp/min, grid ~497dp,
-        //     2h row ~55dp (was ~134dp), ~90% visible at once
-        //   932dp tall phone     -> ~0.56dp/min, grid ~600dp
-        //   tablet portrait      -> capped 0.88dp/min
-        //   phone landscape      -> floor 0.38dp/min, grid ~410dp
-        // Floors keep an 80-minute block >= ~34dp so its title
-        // stays readable; block text compacts when rows are short.
+        // v1.21 (user): rows were too short to read course info
+        // at a glance. One screen now shows 06:00-18:00 (12h)
+        // instead of nearly the whole 18h axis; evening rows
+        // scroll. Vertical scale derived from viewport height
+        // (minus page chrome) over 12h:
+        //   800dp phone portrait -> ~0.65dp/min, 2h row ~78dp
+        //     (was ~55dp), 80-min block ~52dp, full block text
+        //   932dp tall phone     -> ~0.84dp/min, 2h row ~100dp
+        //   tablet portrait      -> capped 1.10dp/min
+        //   phone landscape      -> floor 0.50dp/min
         float heightDp = windowHeightDp();
-        float chromeDp = g.landscape ? 235f : 330f;
-        float dpPerMin = (heightDp - chromeDp) / (18f * 60f);
-        float lo = g.landscape ? 0.38f : 0.46f;
-        float hi = g.landscape ? 0.75f : 0.88f;
+        float chromeDp = g.landscape ? 185f : 330f;
+        float dpPerMin = (heightDp - chromeDp) / (12f * 60f);
+        float lo = g.landscape ? 0.36f : 0.60f;
+        float hi = g.landscape ? 0.90f : 1.10f;
         dpPerMin = Math.max(lo, Math.min(hi, dpPerMin));
         g.pxPerMin = Ui.dp(this, dpPerMin);
         g.compact = dpPerMin < 0.62f;
@@ -872,8 +949,22 @@ public class MainActivity extends Activity {
         overlayHandler.removeCallbacksAndMessages(null);
         moveIndicator(tab, animateTab);
         ScrollView scroll = new ScrollView(this);
+        pageScroll = scroll;
         scroll.setVerticalScrollBarEnabled(false);
+        // v1.21 root-cause fix (time labels clipped three builds
+        // running): the timetable widens itself into the page
+        // padding with negative side margins, but ScrollView's
+        // default clipToPadding=true clips all content at the
+        // page-padding edge (16dp), slicing the first digit off
+        // every time label ("06:00" -> "6:00") no matter how wide
+        // the gutter is. Pixel-measured on the user's screenshot:
+        // clip boundary at exactly 16dp. Turn clipping off so
+        // content may draw into the padding area.
+        scroll.setClipToPadding(false);
+        scroll.setClipChildren(false);
         LinearLayout page = Ui.column(this);
+        page.setClipChildren(false);
+        page.setClipToPadding(false);
         int pad = Ui.dpi(this, pagePadDp());
         // Landscape phones are short: less top/bottom padding so
         // content fills the height too (v0.15).
@@ -919,6 +1010,13 @@ public class MainActivity extends Activity {
             }
         }
         // Random, low-frequency Nylon cameos (v0.9).
+        if (pendingScrollY > 0) {
+            final int y = pendingScrollY;
+            pendingScrollY = -1;
+            scroll.post(new Runnable() {
+                @Override public void run() { scroll.scrollTo(0, y); }
+            });
+        }
         if (tab == TAB_EVENTS) scheduleEventPeek();
         else if (tab == TAB_TODOS) scheduleTodoReminder();
     }
@@ -1439,7 +1537,8 @@ public class MainActivity extends Activity {
                     @Override public void onClick(View v) { editCourse(null, null); }
                 }));
         TextView importBtn = Ui.ghostButton(this, "图片识别导入课表", Theme.PURPLE);
-        Ui.margins(importBtn, this, 0, 10, 0, 0);
+        Ui.margins(importBtn, this, 0, isLandscape() ? 2 : 10, 0, 0);
+        if (isLandscape()) importBtn.setTextSize(13f);
         importBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { pickImage(); }
         });
@@ -1454,7 +1553,9 @@ public class MainActivity extends Activity {
         // sides but about a third thinner than the original 16dp
         // page padding — 10dp each side, not the 2dp near-edge
         // version that clipped the time labels.
-        float tableSidePadDp = 10f;
+        // 12dp side strip + 2dp label inset = time labels start
+        // 14dp from the screen edge, safely inside (>=12dp).
+        float tableSidePadDp = 12f;
         WeekGeom geom = weekGeom(tableSidePadDp);
         boolean landscape = geom.landscape;
         int gutterW = geom.gutterW;
@@ -1512,54 +1613,44 @@ public class MainActivity extends Activity {
         gridWrap.addView(headRow);
 
         FrameLayout grid = new FrameLayout(this);
-        grid.setBackground(Glass.drawable(this, Theme.RADIUS_CARD,
-                Theme.GLASS_STRONG, false));
-        // v1.21 (user): clip everything to the white rounded area.
-        // The 06:00 label sits centred on the top edge, so the part
-        // above the white area is cut off instead of showing on the
-        // purple background; the grid lines likewise no longer poke
-        // a short purple segment past the top-right corner.
-        grid.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View view,
-                    android.graphics.Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(),
-                        view.getHeight(),
-                        Ui.dp(MainActivity.this, Theme.RADIUS_CARD));
-            }
-        });
-        grid.setClipToOutline(true);
-        // Two-hour lines + left time labels kept inside the gutter.
+        // v1.21 (user): white backing removed — purple grid
+        // lines directly on the light-purple page background.
+        // v1.21 (user, simpler scheme): pull the whole timetable
+        // down a little inside the white area, leaving room at
+        // the top so the 06:00 label shows in full; time labels
+        // all hug the left. No more half-hidden 06:00.
+        // 10dp is just enough for the 06:00 label (centred on
+        // its line, ~7dp half-height) to sit fully inside the
+        // white area; 16dp left too big a gap above the grid
+        // (user).
+        final int gridTopPad = Ui.dpi(this, 10);
+        // Purple grid with small rounded corners (user), drawn
+        // as one view behind the course blocks.
+        TimetableGridView gridLines =
+                new TimetableGridView(this, colW, gridH, pxPerMin);
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(
+                colW * 7, gridH);
+        glp.topMargin = gridTopPad;
+        glp.leftMargin = gutterW;
+        grid.addView(gridLines, glp);
+        // Left time labels kept inside the gutter. Their left
+        // edge sits 14dp from the screen edge (12dp side strip
+        // + 2dp inset); showPage disables ScrollView padding
+        // clipping, which was slicing off the first digit.
         for (int hour = dayStart / 60; hour * 60 <= dayEnd; hour += 2) {
-            int y = Math.round((hour * 60 - dayStart) * pxPerMin);
+            int y = gridTopPad
+                    + Math.round((hour * 60 - dayStart) * pxPerMin);
             TextView lab = Ui.text(this, String.format("%02d:00", hour), geom.timeSp,
                     Theme.INK_SECONDARY, false);
-            lab.setGravity(Gravity.RIGHT);
+            lab.setGravity(Gravity.LEFT);
             lab.setSingleLine(true);
+            lab.setEllipsize(null);
+            lab.setIncludeFontPadding(false);
             FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
-                    gutterW - Ui.dpi(this, 6), -2);
-            // Centred on its hour line; for 06:00 the top half lies
-            // above the white area and is clipped away by the
-            // rounded corner (above). Every other label sits fully
-            // inside the white area with 3dp clear on both sides,
-            // glyphs never clipped horizontally.
+                    gutterW - Ui.dpi(this, 4), -2);
             llp.topMargin = y - Ui.dpi(this, 7);
-            llp.leftMargin = Ui.dpi(this, 3);
+            llp.leftMargin = Ui.dpi(this, 2);
             grid.addView(lab, llp);
-            View line = new View(this);
-            line.setBackgroundColor(Color.argb(90, 196, 182, 224));
-            FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
-                    colW * 7, Math.max(1, Ui.dpi(this, 1)));
-            lineLp.topMargin = y;
-            lineLp.leftMargin = gutterW;
-            grid.addView(line, lineLp);
-        }
-        for (int wd = 0; wd <= 7; wd++) {
-            View vline = new View(this);
-            vline.setBackgroundColor(Color.argb(64, 196, 182, 224));
-            FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
-                    Math.max(1, Ui.dpi(this, 1)), gridH);
-            vlp.leftMargin = gutterW + wd * colW;
-            grid.addView(vline, vlp);
         }
         // Overlapping courses get side-by-side lanes.
         java.util.Map<Db.Course, int[]> lanes = new java.util.HashMap<>();
@@ -1634,7 +1725,7 @@ public class MainActivity extends Activity {
                     laneW - Ui.dpi(this, 6), height);
             blp.leftMargin = gutterW + (c.weekday - 1) * colW
                     + lane * laneW + Ui.dpi(this, 3);
-            blp.topMargin = top + Ui.dpi(this, 2);
+            blp.topMargin = gridTopPad + top + Ui.dpi(this, 2);
             grid.addView(block, blp);
             Glass.applyPressFeedback(block);
             block.setOnClickListener(new View.OnClickListener() {
@@ -1656,7 +1747,7 @@ public class MainActivity extends Activity {
         // Extra bottom room so the last time label (e.g. 00:00)
         // is fully visible instead of clipped (v0.9).
         gridWrap.addView(grid, Ui.lp(gutterW + colW * 7,
-                gridH + Ui.dpi(this, 30)));
+                gridTopPad + gridH + Ui.dpi(this, 30)));
         hscroll.addView(gridWrap);
         // Clear breathing room between the date row and the grid;
         // negative side margins widen the white area into the page
