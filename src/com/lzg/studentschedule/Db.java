@@ -19,7 +19,7 @@ public final class Db extends SQLiteOpenHelper {
         return instance;
     }
 
-    private Db(Context ctx) { super(ctx, "student_schedule.db", null, 2); }
+    private Db(Context ctx) { super(ctx, "student_schedule.db", null, 3); }
 
     public static final class Course {
         public long id;
@@ -32,6 +32,7 @@ public final class Db extends SQLiteOpenHelper {
         public String weeks = "";    // e.g. 1-16周 / 单周
         public int colorIndex;
         public boolean sample;
+        public boolean imported; // from image import, replaced on re-import
     }
 
     public static final class Event {
@@ -59,7 +60,8 @@ public final class Db extends SQLiteOpenHelper {
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE courses(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                 + "name TEXT,weekday INTEGER,start_min INTEGER,end_min INTEGER,"
-                + "room TEXT,teacher TEXT,weeks TEXT,color INTEGER,sample INTEGER)");
+                + "room TEXT,teacher TEXT,weeks TEXT,color INTEGER,sample INTEGER,"
+                + "imported INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                 + "title TEXT,date TEXT,start_min INTEGER,place TEXT,note TEXT,sample INTEGER,"
                 + "end_min INTEGER DEFAULT -1)");
@@ -70,11 +72,46 @@ public final class Db extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {
+        if (o < 3) {
+            // v1.21(beta): track image-imported courses so a new
+            // import replaces the old timetable. Existing rows get
+            // 2 (legacy: source unknown, treated as imported so the
+            // first re-import still clears the old timetable);
+            // manually added courses from now on get 0 and survive.
+            try {
+                db.execSQL("ALTER TABLE courses ADD COLUMN imported"
+                        + " INTEGER DEFAULT 2");
+            } catch (Exception ignored) { /* column already there */ }
+        }
         if (o < 2) {
             // v0.3: events gain an explicit end time.
             try {
                 db.execSQL("ALTER TABLE events ADD COLUMN end_min INTEGER DEFAULT -1");
             } catch (Exception ignored) { /* column already there */ }
+        }
+    }
+
+    @Override public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        // Self-heal: 1.21(beta) code 42 created fresh databases at
+        // version 3 WITHOUT the imported column (onCreate missed it),
+        // so saveCourse threw "no column named imported" and imports
+        // failed entirely. Those devices are already at v3 and will
+        // never re-run onUpgrade, so check on every open.
+        ensureImportedColumn(db);
+    }
+
+    private static void ensureImportedColumn(SQLiteDatabase db) {
+        Cursor c = db.rawQuery("PRAGMA table_info(courses)", null);
+        boolean has = false;
+        while (c.moveToNext()) {
+            if ("imported".equals(c.getString(1))) { has = true; break; }
+        }
+        c.close();
+        if (!has) {
+            // DEFAULT 2 = legacy rows, cleared on first re-import.
+            db.execSQL("ALTER TABLE courses ADD COLUMN imported"
+                    + " INTEGER DEFAULT 2");
         }
     }
 
@@ -152,6 +189,7 @@ public final class Db extends SQLiteOpenHelper {
             x.startMin = c.getInt(3); x.endMin = c.getInt(4); x.room = str(c, 5);
             x.teacher = str(c, 6); x.weeks = str(c, 7); x.colorIndex = c.getInt(8);
             x.sample = c.getInt(9) == 1;
+            x.imported = c.getColumnCount() > 10 && c.getInt(10) != 0;
             out.add(x);
         }
         c.close();
@@ -165,11 +203,7 @@ public final class Db extends SQLiteOpenHelper {
     }
 
     public long saveCourse(Course x) {
-        ContentValues v = new ContentValues();
-        v.put("name", x.name); v.put("weekday", x.weekday);
-        v.put("start_min", x.startMin); v.put("end_min", x.endMin);
-        v.put("room", x.room); v.put("teacher", x.teacher); v.put("weeks", x.weeks);
-        v.put("color", x.colorIndex); v.put("sample", x.sample ? 1 : 0);
+        ContentValues v = courseValues(x);
         if (x.id > 0) {
             getWritableDatabase().update("courses", v, "id=?",
                     new String[]{String.valueOf(x.id)});
@@ -271,6 +305,72 @@ public final class Db extends SQLiteOpenHelper {
         for (String table : new String[]{"courses", "events", "todos"}) {
             db.delete(table, "sample=1", null);
         }
+    }
+
+    /**
+     * Replace the previously imported timetable with new courses in a
+     * single transaction: insert every new course first, then delete
+     * old imported rows (incl. legacy). Manual courses survive. Any
+     * failure rolls the whole thing back, leaving the old timetable
+     * untouched. Returns the number imported.
+     */
+    public int replaceImportedCourses(final List<Course> fresh) {
+        final SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            int n = ImportReplacer.replace(fresh,
+                    new ImportReplacer.Ops<Course>() {
+                        @Override public long insert(Course x) {
+                            x.imported = true;
+                            x.sample = false;
+                            // Never store an invisible course: clamp
+                            // weekday/time into the grid's range.
+                            if (x.weekday < 1) x.weekday = 1;
+                            if (x.weekday > 7) x.weekday = 7;
+                            if (x.startMin < 0) x.startMin = 8 * 60;
+                            if (x.startMin > 23 * 60) x.startMin = 23 * 60;
+                            if (x.endMin <= x.startMin) {
+                                x.endMin = x.startMin + 100;
+                            }
+                            if (x.endMin > 24 * 60) x.endMin = 24 * 60;
+                            if (x.name == null) x.name = "";
+                            if (x.room == null) x.room = "";
+                            if (x.teacher == null) x.teacher = "";
+                            if (x.weeks == null) x.weeks = "";
+                            return db.insert("courses", null, courseValues(x));
+                        }
+
+                        @Override public int deleteOldImported(
+                                List<Long> keepIds) {
+                            StringBuilder keep = new StringBuilder();
+                            for (int i = 0; i < keepIds.size(); i++) {
+                                if (i > 0) keep.append(',');
+                                keep.append(keepIds.get(i));
+                            }
+                            int removed = db.delete("courses",
+                                    "imported != 0 AND id NOT IN ("
+                                            + keep + ")", null);
+                            // Sample courses go too, same transaction.
+                            db.delete("courses", "sample=1", null);
+                            return removed;
+                        }
+                    });
+            db.setTransactionSuccessful();
+            return n;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private static ContentValues courseValues(Course x) {
+        ContentValues v = new ContentValues();
+        v.put("name", x.name); v.put("weekday", x.weekday);
+        v.put("start_min", x.startMin); v.put("end_min", x.endMin);
+        v.put("room", x.room); v.put("teacher", x.teacher);
+        v.put("weeks", x.weeks); v.put("color", x.colorIndex);
+        v.put("sample", x.sample ? 1 : 0);
+        v.put("imported", x.imported ? 1 : 0);
+        return v;
     }
 
     /** Remove only sample courses (after a real timetable import). */

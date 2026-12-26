@@ -72,7 +72,7 @@ public class FixtureTest {
                         : "");
             }
             List<TimetableParser.Candidate> cands =
-                    TimetableParser.assemble(blocks, texts, lines, w, h);
+                    TimetableParser.assembleOrFallback(blocks, texts, lines, w, h);
             for (TimetableParser.Candidate c : cands) {
                 System.out.printf("%s\t%d\t%s\t%s\t%s\t%s\twdInf=%b\ttimeInf=%b\tconf=%d%n",
                         c.name, c.weekday, fmt(c.startMin), fmt(c.endMin),

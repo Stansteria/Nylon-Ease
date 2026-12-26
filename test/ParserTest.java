@@ -232,6 +232,36 @@ public class ParserTest {
                 sisKept, sisLines, 3096, 2612, sisInf);
         check("header row beats Display Options",
                 sisWds[0] == 1 && sisWds[1] == 2 && sisWds[2] == 3);
+        // Tablet whole-page SIS: header reads Mon-Fri plus a glued
+        // "Saturday Sunday" (6 anchors) while the Display Options
+        // panel below lists all 7 weekdays within the row tolerance.
+        // The options panel must not outvote the real header.
+        List<BlockDetector.Block> tabBlocks = new ArrayList<>();
+        tabBlocks.add(new BlockDetector.Block(406, 1168, 623, 1268));  // Mon
+        tabBlocks.add(new BlockDetector.Block(613, 1168, 830, 1313));  // Tue
+        tabBlocks.add(new BlockDetector.Block(820, 1444, 1037, 1586)); // Wed
+        tabBlocks.add(new BlockDetector.Block(1, 580, 311, 3080));     // menu
+        List<OcrLine> tabLines = new ArrayList<>();
+        String[] tabHdrs = {"Monday", "Tuesday", "Wednesday", "Thursday",
+                "Friday", "Saturday Sunday"};
+        for (int i = 0; i < tabHdrs.length; i++) {
+            int cx = 512 + i * 207;
+            tabLines.add(new OcrLine(tabHdrs[i], cx - 50, 1120, cx + 50, 1153));
+        }
+        for (int i = 0; i < enHdrs.length; i++) {
+            int cx = 770 + (i % 2) * 230;
+            int cy = 2270 + i * 14; // all within imgH*0.02 of each other
+            tabLines.add(new OcrLine(enHdrs[i], cx - 50, cy, cx + 50, cy + 30));
+        }
+        List<BlockDetector.Block> tabKept = TimetableParser.filterToGrid(
+                tabBlocks, tabLines, 2064, 3096);
+        check("tablet filterToGrid drops menu", tabKept.size() == 3);
+        boolean[] tabInf = new boolean[3];
+        int[] tabWds = TimetableParser.inferWeekdays(
+                tabKept, tabLines, 2064, 3096, tabInf);
+        check("tablet header beats 7-label options panel",
+                tabWds[0] == 1 && tabWds[1] == 2 && tabWds[2] == 3);
+
         // No header at all: filter is a no-op.
         check("filterToGrid no header no-op",
                 TimetableParser.filterToGrid(sisBlocks,
@@ -633,6 +663,114 @@ public class ParserTest {
         Candidate w6 = TimetableParser.parseBlockText("MAT1001\ngC\n+");
         check("wakeup fab noise not section",
                 w6.name.equals("MAT 1001"));
+
+        // --- Split-cell fragments (on-device ML Kit tears one cell
+        // into side-by-side halves; desktop detection does not).
+        // Wed duplicated overlap cell -> two bare "MAT 2040" halves.
+        List<BlockDetector.Block> wedFrag = new ArrayList<>();
+        wedFrag.add(new BlockDetector.Block(1240, 1894, 1396, 2039));
+        wedFrag.add(new BlockDetector.Block(1396, 1894, 1553, 2039));
+        List<String> wedFragTexts = new ArrayList<>();
+        wedFragTexts.add("MAT 2040");
+        wedFragTexts.add("MAT 2040\n19:00 - 19:50");
+        List<Candidate> wedMerged = TimetableParser.assemble(
+                wedFrag, wedFragTexts, sisLines, 3096, 2612);
+        check("wed bare-code fragments merge", wedMerged.size() == 1
+                && wedMerged.get(0).weekday == 3
+                && wedMerged.get(0).startMin == 1140
+                && wedMerged.get(0).endMin == 1190);
+        // Fri long tutorial -> code half + room/time half with a
+        // misread end time; merged keeps code half's time + room.
+        List<BlockDetector.Block> friFrag = new ArrayList<>();
+        friFrag.add(new BlockDetector.Block(1858, 1615, 2015, 1880));
+        friFrag.add(new BlockDetector.Block(2015, 1615, 2171, 1880));
+        List<String> friFragTexts = new ArrayList<>();
+        friFragTexts.add("MAT 1001-T39\nTutorial\n19:00 - 20:20");
+        friFragTexts.add("Teaching C Building 106\n19:00 - 20:30");
+        List<Candidate> friMerged = TimetableParser.assemble(
+                friFrag, friFragTexts, sisLines, 3096, 2612);
+        check("fri code+room fragments merge", friMerged.size() == 1
+                && friMerged.get(0).weekday == 5
+                && friMerged.get(0).name.contains("T39")
+                && friMerged.get(0).endMin == 1220
+                && friMerged.get(0).room.contains("106"));
+        // Guard: two complete different courses side by side in one
+        // column at the same time stay separate.
+        List<String> parTexts = new ArrayList<>();
+        parTexts.add("CSC 1001-T07\nTutorial\n19:00 - 19:50\n"
+                + "Teaching D Building 414");
+        parTexts.add("MAT 2040-T10\nTutorial\n19:00 - 19:50\n"
+                + "Teaching B Building 301");
+        check("parallel complete courses not merged",
+                TimetableParser.assemble(wedFrag, parTexts,
+                        sisLines, 3096, 2612).size() == 2);
+        // Guard: Lecture then Tutorial of one code, sequential.
+        List<BlockDetector.Block> seqBlocks = new ArrayList<>();
+        seqBlocks.add(new BlockDetector.Block(1240, 1000, 1553, 1200));
+        seqBlocks.add(new BlockDetector.Block(1240, 1210, 1553, 1410));
+        List<String> seqTexts = new ArrayList<>();
+        seqTexts.add("MAT 2040-L03\nLecture\n13:30 - 14:50\n"
+                + "Teaching Complex C201");
+        seqTexts.add("MAT 2040-T10\nTutorial\n15:30 - 16:20\n"
+                + "Teaching B Building 301");
+        check("lecture+tutorial sequential not merged",
+                TimetableParser.assemble(seqBlocks, seqTexts,
+                        sisLines, 3096, 2612).size() == 2);
+
+        // --- Tilt: sloped header row estimates slope; flat row = 0;
+        // options-panel weekday lines do not poison the estimate.
+        List<OcrLine> tiltLines = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            int cx = 200 + i * 180, cy = 300 - i * 13; // slope -0.072
+            tiltLines.add(new OcrLine(enHdrs[i], cx - 50, cy - 15,
+                    cx + 50, cy + 15));
+        }
+        tiltLines.add(new OcrLine("Monday", 400, 1500, 500, 1530));
+        tiltLines.add(new OcrLine("Tuesday", 700, 1505, 800, 1535));
+        double tilt = TimetableParser.estimateTilt(tiltLines, 1720);
+        check("tilt slope estimated", tilt < -0.05 && tilt > -0.09);
+        check("flat header no tilt",
+                TimetableParser.estimateTilt(sisLines, 2612) == 0);
+
+        // --- Grid region: whole-page screenshot, table central.
+        List<OcrLine> pageLines = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            int cx = 900 + i * 150;
+            pageLines.add(new OcrLine(enHdrs[i], cx - 45, 600,
+                    cx + 45, 632));
+        }
+        pageLines.add(new OcrLine("MAT 2040 - L03", 850, 800, 1050, 830));
+        pageLines.add(new OcrLine("08:30 - 09:50", 860, 840, 1040, 868));
+        pageLines.add(new OcrLine("CSC 1001 - L04", 850, 1500, 1050, 1530));
+        int[] region = TimetableParser.gridRegion(pageLines, 2200, 2600);
+        check("grid region located", region != null
+                && region[0] > 300 && region[0] < 900
+                && region[1] < 600 && region[3] > 1500);
+        check("full-frame table no region",
+                TimetableParser.gridRegion(sisLines, 3096, 2612) == null
+                        || TimetableParser.gridRegion(
+                                sisLines, 3096, 2612)[2] > 2000);
+
+        // --- White-grid table: no colour blocks, text fallback wins.
+        List<OcrLine> whiteLines2 = new ArrayList<>();
+        String[] zw = {"周一", "周二", "周三", "周四", "周五"};
+        for (int i = 0; i < 5; i++) {
+            whiteLines2.add(new OcrLine(zw[i], 200 + i * 180, 100,
+                    300 + i * 180, 140));
+        }
+        whiteLines2.add(new OcrLine("08:00", 20, 220, 90, 255));
+        whiteLines2.add(new OcrLine("高等数学", 210, 210, 370, 250));
+        whiteLines2.add(new OcrLine("@教学楼A101", 210, 260, 390, 295));
+        whiteLines2.add(new OcrLine("大学英语", 390, 210, 550, 250));
+        whiteLines2.add(new OcrLine("@外语楼305", 390, 260, 560, 295));
+        whiteLines2.add(new OcrLine("数据结构", 570, 210, 730, 250));
+        whiteLines2.add(new OcrLine("@实验楼402", 570, 260, 750, 295));
+        whiteLines2.add(new OcrLine("大学物理", 750, 210, 910, 250));
+        whiteLines2.add(new OcrLine("@南海楼201", 750, 260, 930, 295));
+        List<Candidate> whiteFb = TimetableParser.assembleOrFallback(
+                new ArrayList<BlockDetector.Block>(),
+                new ArrayList<String>(), whiteLines2, 1100, 900);
+        check("white grid fallback courses", whiteFb.size() >= 4);
 
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " FAILURES");
         if (failures > 0) System.exit(1);

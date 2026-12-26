@@ -3860,7 +3860,9 @@ public class MainActivity extends Activity {
                         + (blockCount > 0
                                 ? "（定位到 " + blockCount + " 个课程色块）" : "")
                         + "，已按星期和时间排序。勾选要导入的，"
-                        + "点任意一门可修改；标「待确认」的请重点核对。",
+                        + "点任意一门可修改；标「待确认」的请重点核对。"
+                        + "导入后将替换之前导入的课表，"
+                        + "手动添加的课程会保留。",
                 14, Theme.INK_SECONDARY, false);
         Ui.margins(sub, this, 0, 8, 0, 0);
         box.addView(sub);
@@ -3877,7 +3879,8 @@ public class MainActivity extends Activity {
             c.room = cand.room;
             c.teacher = cand.teacher;
             c.weeks = cand.weeks;
-            c.colorIndex = (db.courses().size() + i) % Theme.COURSE_COLORS.length;
+            c.imported = true;
+            c.colorIndex = i % Theme.COURSE_COLORS.length;
             courses.add(c);
 
             LinearLayout row = Ui.row(this);
@@ -3944,24 +3947,37 @@ public class MainActivity extends Activity {
 
         final Dialog d = glassDialog(box);
         previewRef[0] = d;
+        // If every candidate is low-confidence, none would be checked
+        // and tapping import silently did nothing. Default to all.
+        boolean anyChecked = false;
+        for (CheckBox cb : checks) if (cb.isChecked()) anyChecked = true;
+        if (!anyChecked) for (CheckBox cb : checks) cb.setChecked(true);
+
         formButtons(box, d, candidates.isEmpty() ? "知道了" : "导入所选课程",
                 new Runnable() {
                     @Override public void run() {
-                        int n = 0;
+                        if (courses.isEmpty()) { d.dismiss(); return; }
+                        List<Db.Course> selected = new ArrayList<>();
                         for (int i = 0; i < courses.size(); i++) {
                             if (checks.get(i).isChecked()) {
-                                db.saveCourse(courses.get(i));
-                                n++;
+                                selected.add(courses.get(i));
                             }
                         }
-                        d.dismiss();
-                        if (n > 0) {
-                            boolean hadSample = db.hasSampleData();
-                            db.clearSampleCourses();
-                            toast("已导入 " + n + " 门课程"
-                                    + (hadSample ? "，示例课程已清除" : ""));
+                        if (selected.isEmpty()) {
+                            toast("没有勾选课程，旧课表未改动");
+                            return; // keep preview open
+                        }
+                        try {
+                            // One transaction: new rows in first, old
+                            // imported rows deleted only on success.
+                            int n = db.replaceImportedCourses(selected);
+                            d.dismiss();
+                            toast("已导入 " + n + " 门课程，旧课表已替换");
                             currentTab = TAB_TABLE;
                             changed();
+                        } catch (Exception e) {
+                            toast("导入失败，旧课表已保留："
+                                    + e.getMessage());
                         }
                     }
                 }, null);

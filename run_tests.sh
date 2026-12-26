@@ -9,6 +9,9 @@ javac -encoding UTF-8 -d build/test-classes \
   src/com/lzg/studentschedule/BlockDetector.java \
   src/com/lzg/studentschedule/CropPreprocess.java \
   src/com/lzg/studentschedule/TimetableParser.java \
-  src/com/lzg/studentschedule/UpdateFeed.java test/ParserTest.java test/UpdateFeedTest.java
+  src/com/lzg/studentschedule/UpdateFeed.java \
+  src/com/lzg/studentschedule/ImportReplacer.java \
+  test/ParserTest.java test/UpdateFeedTest.java test/ImportReplaceTest.java
 java -Dfile.encoding=UTF-8 -cp build/test-classes ParserTest
 java -Dfile.encoding=UTF-8 -cp build/test-classes UpdateFeedTest
+java -Dfile.encoding=UTF-8 -cp build/test-classes ImportReplaceTest

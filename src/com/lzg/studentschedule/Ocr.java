@@ -7,6 +7,7 @@ import android.os.Looper;
 
 import com.google.android.gms.tasks.OnFailureListener;
 import com.google.android.gms.tasks.OnSuccessListener;
+import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -69,7 +70,16 @@ public final class Ocr {
     public static void recognizeTimetable(final Bitmap bitmap,
                                           final Callback cb) {
         cb.onProgress("正在识别整张课表…");
-        final InputImage image = InputImage.fromBitmap(bitmap, 0);
+        // Small/low-resolution images: ML Kit's detector reads them
+        // far better upscaled; line coordinates are scaled back.
+        final double coordScale =
+                Math.max(bitmap.getWidth(), bitmap.getHeight()) < 1400
+                        ? 2.0 : 1.0;
+        Bitmap wholeBmp = coordScale == 1.0 ? bitmap
+                : Bitmap.createScaledBitmap(bitmap,
+                        bitmap.getWidth() * 2, bitmap.getHeight() * 2,
+                        true);
+        final InputImage image = InputImage.fromBitmap(wholeBmp, 0);
         chinese().process(image)
                 .addOnSuccessListener(new OnSuccessListener<Text>() {
                     @Override public void onSuccess(final Text zhText) {
@@ -79,7 +89,7 @@ public final class Ocr {
                                     @Override public void onSuccess(
                                             Text enText) {
                                         startPipeline(bitmap, zhText,
-                                                enText, cb);
+                                                enText, cb, coordScale);
                                     }
                                 })
                                 .addOnFailureListener(
@@ -87,7 +97,7 @@ public final class Ocr {
                                     @Override public void onFailure(
                                             Exception e) {
                                         startPipeline(bitmap, zhText,
-                                                null, cb);
+                                                null, cb, coordScale);
                                     }
                                 });
                     }
@@ -100,7 +110,7 @@ public final class Ocr {
                                     @Override public void onSuccess(
                                             Text enText) {
                                         startPipeline(bitmap, null,
-                                                enText, cb);
+                                                enText, cb, coordScale);
                                     }
                                 })
                                 .addOnFailureListener(
@@ -118,11 +128,12 @@ public final class Ocr {
     private static void startPipeline(final Bitmap bitmap,
                                       final Text zhText,
                                       final Text enText,
-                                      final Callback cb) {
+                                      final Callback cb,
+                                      final double coordScale) {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    pipeline(bitmap, zhText, enText, cb);
+                    pipeline(bitmap, zhText, enText, cb, coordScale);
                 } catch (Exception e) {
                     fail(cb, "识别失败：" + e.getMessage());
                 }
@@ -198,9 +209,34 @@ public final class Ocr {
     }
 
     private static void pipeline(final Bitmap bitmap, Text zhText,
-                                 Text enText, final Callback cb) {
-        final List<TimetableParser.OcrLine> lines = mergeLines(
+                                 Text enText, final Callback cb,
+                                 double coordScale) {
+        List<TimetableParser.OcrLine> lines = mergeLines(
                 linesOf(zhText), linesOf(enText));
+        if (coordScale != 1.0) {
+            List<TimetableParser.OcrLine> scaled = new ArrayList<>();
+            for (TimetableParser.OcrLine l : lines) {
+                scaled.add(new TimetableParser.OcrLine(l.text,
+                        (int) (l.left / coordScale),
+                        (int) (l.top / coordScale),
+                        (int) (l.right / coordScale),
+                        (int) (l.bottom / coordScale)));
+            }
+            lines = scaled;
+        }
+        // Whole-page screenshot: the grid is a small central region
+        // and whole-image OCR reads its small text poorly. Crop the
+        // located region, upscale, re-OCR, map lines back.
+        int[] region = TimetableParser.gridRegion(lines,
+                bitmap.getWidth(), bitmap.getHeight());
+        if (region != null) {
+            progress(cb, "正在放大课表区域重新识别…");
+            try {
+                lines = reOcrRegion(bitmap, lines, region);
+            } catch (Exception ignored) {
+                // Keep the whole-image lines on any failure.
+            }
+        }
         final List<TimetableParser.OcrBlock> ocrBlocks = new ArrayList<>();
         for (TimetableParser.OcrLine l : lines) {
             TimetableParser.OcrBlock block =
@@ -221,9 +257,16 @@ public final class Ocr {
         // header-anchored grid (sidebar menu, browser toolbar).
         blocks = TimetableParser.filterToGrid(blocks, lines, w, h);
 
-        if (blocks.isEmpty() || blocks.size() > 80) {
+        if (blocks.size() > 80) {
+            List<TimetableParser.OcrBlock> fbBlocks = new ArrayList<>();
+            for (TimetableParser.OcrLine l : lines) {
+                TimetableParser.OcrBlock b =
+                        new TimetableParser.OcrBlock();
+                b.add(l);
+                fbBlocks.add(b);
+            }
             final List<TimetableParser.Candidate> fallback =
-                    TimetableParser.parse(ocrBlocks);
+                    TimetableParser.parse(fbBlocks);
             for (TimetableParser.Candidate c : fallback) {
                 c.weekdayInferred = true;
                 c.timeInferred = true;
@@ -236,13 +279,14 @@ public final class Ocr {
         }
 
         final List<BlockDetector.Block> finalBlocks = blocks;
+        final List<TimetableParser.OcrLine> finalLines = lines;
         final List<String> blockTexts = new ArrayList<>();
         for (int i = 0; i < blocks.size(); i++) blockTexts.add("");
         ocrBlockAt(bitmap, pixels, finalBlocks, 0, blockTexts, new Runnable() {
             @Override public void run() {
                 final List<TimetableParser.Candidate> candidates =
-                        TimetableParser.assemble(finalBlocks, blockTexts,
-                                lines, w, h);
+                        TimetableParser.assembleOrFallback(finalBlocks, blockTexts,
+                                finalLines, w, h);
                 MAIN.post(new Runnable() {
                     @Override public void run() {
                         cb.onResult(candidates, raw, finalBlocks.size());
@@ -250,6 +294,42 @@ public final class Ocr {
                 });
             }
         }, cb);
+    }
+
+    private static List<TimetableParser.OcrLine> reOcrRegion(
+            Bitmap bitmap, List<TimetableParser.OcrLine> lines,
+            int[] region) throws Exception {
+        int rw = region[2] - region[0], rh = region[3] - region[1];
+        double scale = Math.min(3.0, Math.max(1.4, 2200.0 / rw));
+        Bitmap crop = Bitmap.createBitmap(bitmap, region[0], region[1],
+                rw, rh);
+        Bitmap big = Bitmap.createScaledBitmap(crop,
+                (int) (rw * scale), (int) (rh * scale), true);
+        InputImage img = InputImage.fromBitmap(big, 0);
+        Text zh = Tasks.await(chinese().process(img));
+        Text en = null;
+        try {
+            en = Tasks.await(latin().process(img));
+        } catch (Exception ignored) {
+        }
+        List<TimetableParser.OcrLine> regionLines = new ArrayList<>();
+        for (TimetableParser.OcrLine l : mergeLines(linesOf(zh),
+                linesOf(en))) {
+            regionLines.add(new TimetableParser.OcrLine(l.text,
+                    region[0] + (int) (l.left / scale),
+                    region[1] + (int) (l.top / scale),
+                    region[0] + (int) (l.right / scale),
+                    region[1] + (int) (l.bottom / scale)));
+        }
+        if (regionLines.size() < 8) return lines;
+        List<TimetableParser.OcrLine> out = new ArrayList<>();
+        for (TimetableParser.OcrLine l : lines) {
+            boolean inside = l.cx() >= region[0] && l.cx() <= region[2]
+                    && l.cy() >= region[1] && l.cy() <= region[3];
+            if (!inside) out.add(l);
+        }
+        out.addAll(regionLines);
+        return out;
     }
 
     private static void ocrBlockAt(final Bitmap bitmap, final int[] pixels,

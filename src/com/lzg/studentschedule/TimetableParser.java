@@ -1387,6 +1387,15 @@ return c;
             for (BlockDetector.Block blk : blocks) {
                 if (blk.top > rowY) below++;
             }
+            // A "Display Options" panel below the grid can list all
+            // seven weekdays within the row tolerance (two checkbox
+            // columns), outvoting the real header (Mon-Fri + a glued
+            // "Saturday Sunday" = 6). The real header sits above the
+            // grid, so a row with almost no blocks below it cannot
+            // be the header when blocks exist.
+            if (!blocks.isEmpty() && below < Math.min(3, blocks.size())) {
+                continue;
+            }
             if (cnt > bestCount
                     || (cnt == bestCount && below > bestBelow)
                     || (cnt == bestCount && below == bestBelow
@@ -2160,8 +2169,13 @@ return c;
                         && a.room.equals(b.room))) {
             return false;
         }
+        int overlap = Math.min(a.endMin, b.endMin)
+                - Math.max(a.startMin, b.startMin);
+        int minDur = Math.min(a.endMin - a.startMin,
+                b.endMin - b.startMin);
         return a.weekday == b.weekday
-                && Math.abs(a.startMin - b.startMin) <= 5
+                && (Math.abs(a.startMin - b.startMin) <= 5
+                        || (minDur > 0 && overlap >= 0.5 * minDur))
                 && !dedupKey(a).isEmpty()
                 && dedupKey(a).equals(dedupKey(b));
     }
@@ -2172,12 +2186,308 @@ return c;
                 + (c.endMin > c.startMin ? 5 : 0);
     }
 
+    // ---------- fragment merging (split-cell defence) ----------
+    // On-device block detection can tear one cell into side-by-side
+    // fragments (a duplicated overlap cell, a long evening tutorial):
+    // one fragment keeps the course code, the other keeps only the
+    // room/time, or both keep a bare code with no section. Desktop
+    // detection does not reproduce every tear, so this runs on the
+    // assembled candidates with their block geometry: same weekday,
+    // overlapping time, horizontally adjacent/overlapping rects, and
+    // at least one side recognisably a fragment. Two complete,
+    // different courses never merge.
+
+    private static boolean roomLikeName(String name) {
+        String n = name == null ? "" : name;
+        return n.contains("Building") || n.contains("Complex")
+                || n.contains("Teaching") || looksLikeRoom(n);
+    }
+
+    /** 3 = code+section, 2 = code or full Chinese name, 1 = partial,
+     *  0 = room-as-name / unrecognised. */
+    private static int nameCompleteness(Candidate c) {
+        String n = c.name == null ? "" : c.name.trim();
+        if (n.isEmpty() || n.equals("未识别课程") || roomLikeName(n)) {
+            return 0;
+        }
+        if (n.matches("[A-Z]{2,5} [0-9]{3,4}-[A-Z][A-Z0-9]*.*")) return 3;
+        if (n.matches("[A-Z]{2,5} [0-9]{3,4}.*")) return 2;
+        if (n.matches(".*[\\u4e00-\\u9fa5].*") && n.length() >= 3) return 2;
+        return 1;
+    }
+
+    private static boolean isFragment(Candidate c) {
+        int comp = nameCompleteness(c);
+        if (comp == 0) return true;
+        // Bare code with neither section nor room: half a cell.
+        if (comp == 2 && c.name.matches("[A-Z]{2,5} [0-9]{3,4}")
+                && c.room.isEmpty()) return true;
+        return comp == 1 && c.room.isEmpty();
+    }
+
+    private static boolean fragmentsMergeable(Candidate a,
+            BlockDetector.Block ra, Candidate b, BlockDetector.Block rb) {
+        if (a.weekday != b.weekday) return false;
+        int tOverlap = Math.min(a.endMin, b.endMin)
+                - Math.max(a.startMin, b.startMin);
+        // An inferred time on a fragment is a guess (possibly the
+        // 08:00 default); side-by-side geometry is the real signal.
+        if (tOverlap <= 0 && !a.timeInferred && !b.timeInferred
+                && Math.abs(a.startMin - b.startMin) > 20) return false;
+        int vOverlap = Math.min(ra.bottom, rb.bottom)
+                - Math.max(ra.top, rb.top);
+        if (vOverlap < 0.4 * Math.min(ra.height(), rb.height())) {
+            return false;
+        }
+        int hGap = Math.max(ra.left, rb.left)
+                - Math.min(ra.right, rb.right);
+        if (hGap > 0.5 * Math.min(ra.width(), rb.width())) return false;
+        boolean sameKey = !dedupKey(a).isEmpty()
+                && dedupKey(a).equals(dedupKey(b));
+        if (!isFragment(a) && !isFragment(b) && !sameKey) return false;
+        if (!sameKey && nameCompleteness(a) >= 2
+                && nameCompleteness(b) >= 2
+                && !isFragment(a) && !isFragment(b)) return false;
+        String ta = typeWordOf(a.name), tb = typeWordOf(b.name);
+        if (!ta.isEmpty() && !tb.isEmpty() && !ta.equals(tb)
+                && !isFragment(a) && !isFragment(b)) return false;
+        return true;
+    }
+
+    private static Candidate mergePair(Candidate a, Candidate b) {
+        Candidate base = nameCompleteness(a) != nameCompleteness(b)
+                ? (nameCompleteness(a) > nameCompleteness(b) ? a : b)
+                : (candidateScore(a) >= candidateScore(b) ? a : b);
+        Candidate other = base == a ? b : a;
+        Candidate m = new Candidate();
+        m.name = base.name;
+        // Recover a type word the base fragment lost.
+        if (typeWordOf(m.name).isEmpty()
+                && !typeWordOf(other.name).isEmpty()
+                && dedupKey(base).equals(dedupKey(other))) {
+            m.name = m.name + " " + capitalise(typeWordOf(other.name));
+        }
+        m.weekday = base.weekday;
+        m.weekdayInferred = a.weekdayInferred && b.weekdayInferred;
+        // Time: explicit beats inferred, the complete-name fragment
+        // beats a room fragment (its end time read is the reliable
+        // one), unreasonable durations lose.
+        int scoreA = timeSourceScore(a), scoreB = timeSourceScore(b);
+        Candidate timeSrc = scoreA != scoreB
+                ? (scoreA > scoreB ? a : b) : base;
+        m.startMin = timeSrc.startMin;
+        m.endMin = timeSrc.endMin;
+        m.timeInferred = timeSrc.timeInferred;
+        // A room fragment carries its room as the name, not room.
+        String roomA = !a.room.isEmpty() ? a.room
+                : (roomLikeName(a.name) ? a.name : "");
+        String roomB = !b.room.isEmpty() ? b.room
+                : (roomLikeName(b.name) ? b.name : "");
+        m.room = pickRoom(roomA, roomB);
+        m.teacher = !base.teacher.isEmpty() ? base.teacher : other.teacher;
+        m.weeks = !base.weeks.isEmpty() ? base.weeks : other.weeks;
+        m.raw = base.raw + "\n" + other.raw;
+        m.confidence = Math.max(a.confidence, b.confidence);
+        return m;
+    }
+
+    private static int timeSourceScore(Candidate c) {
+        int dur = c.endMin - c.startMin;
+        int s = (c.timeInferred ? 0 : 2) + (nameCompleteness(c) >= 3 ? 1 : 0);
+        if (dur < 30 || dur > 300) s -= 3;
+        return s;
+    }
+
+    private static String pickRoom(String x, String y) {
+        if (x == null || x.isEmpty()) return y == null ? "" : y;
+        if (y == null || y.isEmpty()) return x;
+        boolean xb = x.contains("Building") || x.contains("Complex");
+        boolean yb = y.contains("Building") || y.contains("Complex");
+        if (xb != yb) return xb ? x : y;
+        return x.length() >= y.length() ? x : y;
+    }
+
+    static void mergeFragments(List<Candidate> out,
+            List<BlockDetector.Block> rects) {
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (int i = 0; i < out.size() && !changed; i++) {
+                for (int j = i + 1; j < out.size(); j++) {
+                    if (!fragmentsMergeable(out.get(i), rects.get(i),
+                            out.get(j), rects.get(j))) continue;
+                    out.set(i, mergePair(out.get(i), out.get(j)));
+                    BlockDetector.Block ra = rects.get(i), rb = rects.get(j);
+                    rects.set(i, new BlockDetector.Block(
+                            Math.min(ra.left, rb.left),
+                            Math.min(ra.top, rb.top),
+                            Math.max(ra.right, rb.right),
+                            Math.max(ra.bottom, rb.bottom)));
+                    out.remove(j);
+                    rects.remove(j);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // ---------- tilt correction + grid-region location ----------
+    // Photos / tilted screenshots: weekday headers form a sloped row,
+    // which breaks header-row grouping and shifts gutter anchors
+    // relative to cells. Estimate the slope from header anchors
+    // (RANSAC over anchor pairs so an options panel listing weekdays
+    // below the grid cannot poison it) and shear-correct coordinates
+    // before inference. Rects are transformed by their corners.
+
+    public static double estimateTilt(List<OcrLine> lines, int imgH) {
+        List<OcrLine> cand = new ArrayList<>();
+        List<Integer> wds = new ArrayList<>();
+        for (OcrLine l : lines) {
+            int wd = headerWeekday(l.text);
+            if (wd >= 1 && l.cy() >= imgH * 0.01) {
+                cand.add(l); wds.add(wd);
+            }
+        }
+        double bestSlope = 0;
+        int bestInliers = 2;
+        for (int i = 0; i < cand.size(); i++) {
+            for (int j = 0; j < cand.size(); j++) {
+                if (wds.get(i).equals(wds.get(j))) continue;
+                int dx = cand.get(j).cx() - cand.get(i).cx();
+                if (Math.abs(dx) < 80) continue;
+                double slope = (double) (cand.get(j).cy()
+                        - cand.get(i).cy()) / dx;
+                if (Math.abs(slope) < 0.012 || Math.abs(slope) > 0.18) {
+                    continue;
+                }
+                boolean[] seen = new boolean[8];
+                int inliers = 0;
+                for (int k = 0; k < cand.size(); k++) {
+                    double pred = cand.get(i).cy()
+                            + slope * (cand.get(k).cx() - cand.get(i).cx());
+                    if (Math.abs(cand.get(k).cy() - pred)
+                            <= Math.max(14, imgH * 0.012)
+                            && !seen[wds.get(k)]) {
+                        seen[wds.get(k)] = true; inliers++;
+                    }
+                }
+                if (inliers > bestInliers) {
+                    bestInliers = inliers; bestSlope = slope;
+                }
+            }
+        }
+        return bestInliers >= 3 ? bestSlope : 0;
+    }
+
+    private static int[] deskewPoint(int x, int y, double slope,
+            int xc, int yc) {
+        return new int[]{
+                (int) Math.round(x + slope * (y - yc)),
+                (int) Math.round(y - slope * (x - xc))};
+    }
+
+    /**
+     * Locate the timetable grid region {left, top, right, bottom}
+     * from header anchors and course-like lines, for whole-page
+     * screenshots where the table is a small central region: the
+     * caller crops + upscales this region and re-OCRs it. Returns
+     * null when the grid already fills the image or no header row
+     * with >= 3 anchors exists.
+     */
+    public static int[] gridRegion(List<OcrLine> lines, int imgW, int imgH) {
+        HeaderFit fit = findHeaderFit(new ArrayList<BlockDetector.Block>(),
+                lines, imgW, imgH);
+        if (fit == null || fit.found < 3 || fit.a <= 0) return null;
+        int left = (int) Math.round(fit.b + 0.5 * fit.a);
+        int right = (int) Math.round(fit.b + 7.5 * fit.a);
+        int top = fit.rowY;
+        int bottom = fit.rowY;
+        for (OcrLine l : lines) {
+            if (l.cy() <= fit.rowY) continue;
+            if (l.cx() < left - fit.a || l.cx() > right) continue;
+            if (isCodeLine(l.text) || TIME_RANGE.matcher(l.text).find()
+                    || l.text.contains("@")
+                    || l.text.matches(".*[\\u4e00-\\u9fa5]{2,}.*")) {
+                bottom = Math.max(bottom, l.bottom);
+            }
+        }
+        if (bottom <= top + imgH * 0.08) return null;
+        int mx = (int) (fit.a * 0.9), my = (int) (imgH * 0.03);
+        left = Math.max(0, left - mx);
+        right = Math.min(imgW, right + (int) (fit.a * 0.2));
+        top = Math.max(0, top - my - (int) (imgH * 0.02));
+        bottom = Math.min(imgH, bottom + my);
+        double areaFrac = (double) (right - left) * (bottom - top)
+                / ((double) imgW * imgH);
+        if (areaFrac > 0.62 || right - left < 320) return null;
+        return new int[]{left, top, right, bottom};
+    }
+
+    /**
+     * Block pipeline, with the text-only parser as a competing
+     * candidate set: white/grey grid tables yield few colour blocks
+     * but clean whole-image text, and there the fallback wins.
+     */
+    public static List<Candidate> assembleOrFallback(
+            List<BlockDetector.Block> blocks, List<String> blockTexts,
+            List<OcrLine> wholeLines, int imgW, int imgH) {
+        List<Candidate> main = blocks.isEmpty()
+                ? new ArrayList<Candidate>()
+                : assemble(blocks, blockTexts, wholeLines, imgW, imgH);
+        if (main.size() >= 6) return main;
+        List<OcrBlock> ocrBlocks = new ArrayList<>();
+        for (OcrLine l : wholeLines) {
+            OcrBlock b = new OcrBlock();
+            b.add(l);
+            ocrBlocks.add(b);
+        }
+        List<Candidate> fallback = parse(ocrBlocks);
+        if (fallback.size() > main.size() + 2) {
+            for (Candidate c : fallback) {
+                c.confidence = Math.min(c.confidence, 80);
+            }
+            return fallback;
+        }
+        return main;
+    }
+
     // ---------- assemble candidates from blocks + per-block OCR ----------
 
     public static List<Candidate> assemble(List<BlockDetector.Block> blocks,
                                            List<String> blockTexts,
                                            List<OcrLine> wholeLines,
                                            int imgW, int imgH) {
+        double tilt = estimateTilt(wholeLines, imgH);
+        if (tilt != 0) {
+            int xc = imgW / 2, yc = imgH / 2;
+            List<BlockDetector.Block> db = new ArrayList<>();
+            for (BlockDetector.Block b : blocks) {
+                int[] p1 = deskewPoint(b.left, b.top, tilt, xc, yc);
+                int[] p2 = deskewPoint(b.right, b.top, tilt, xc, yc);
+                int[] p3 = deskewPoint(b.left, b.bottom, tilt, xc, yc);
+                int[] p4 = deskewPoint(b.right, b.bottom, tilt, xc, yc);
+                db.add(new BlockDetector.Block(
+                        Math.min(Math.min(p1[0], p2[0]),
+                                Math.min(p3[0], p4[0])),
+                        Math.min(Math.min(p1[1], p2[1]),
+                                Math.min(p3[1], p4[1])),
+                        Math.max(Math.max(p1[0], p2[0]),
+                                Math.max(p3[0], p4[0])),
+                        Math.max(Math.max(p1[1], p2[1]),
+                                Math.max(p3[1], p4[1]))));
+            }
+            blocks = db;
+            List<OcrLine> dl = new ArrayList<>();
+            for (OcrLine l : wholeLines) {
+                int[] p1 = deskewPoint(l.left, l.top, tilt, xc, yc);
+                int[] p2 = deskewPoint(l.right, l.bottom, tilt, xc, yc);
+                dl.add(new OcrLine(l.text,
+                        Math.min(p1[0], p2[0]), Math.min(p1[1], p2[1]),
+                        Math.max(p1[0], p2[0]), Math.max(p1[1], p2[1])));
+            }
+            wholeLines = dl;
+        }
         List<BlockDetector.Block> gridBlocks =
                 filterToGrid(blocks, wholeLines, imgW, imgH);
         if (gridBlocks.size() != blocks.size()) {
@@ -2200,6 +2510,7 @@ return c;
         int[][] times = inferTimes(blocks, wholeLines, imgW, imgH, timeInf);
 
         List<Candidate> out = new ArrayList<>();
+        List<BlockDetector.Block> outRects = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             String cropText = i < blockTexts.size() ? blockTexts.get(i) : "";
             // Whole-image OCR lines whose centre falls inside this block
@@ -2354,8 +2665,10 @@ return c;
                     continue;
                 }
                 out.add(c);
+                outRects.add(blk);
             }
         }
+        mergeFragments(out, outRects);
         // Drop duplicates (split artifacts, and the same course
         // listed both in its own cell and inside an overlap cell),
         // keeping the better-read copy.

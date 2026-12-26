@@ -48,6 +48,10 @@ PALETTES = {
     "gray": [(224, 224, 224), (189, 189, 189), (238, 238, 238),
              (207, 216, 220), (215, 215, 215), (200, 200, 200)],
     "white": [(255, 255, 255)],
+    "green": [(178, 223, 138), (165, 214, 167), (197, 225, 165),
+              (174, 213, 129)],
+    "darkbg": [(74, 60, 110), (38, 84, 96), (96, 54, 74),
+               (46, 96, 64), (110, 84, 40), (54, 64, 120)],
 }
 WD_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -73,9 +77,9 @@ def render(name, palette="pastel", text_color=(40, 40, 40), cols=5,
            courses=None, header="zhou", gutter="stacked", gap=10,
            gridlines=False, name_size=30, room_size=23, extra=False,
            english=False, title=True, radius=14, same_color_pair=False,
-           border=None):
+           border=None, bg=(250, 250, 252), chrome=(50, 50, 50)):
     courses = courses if courses is not None else COURSES
-    img = Image.new("RGB", (W, H), (250, 250, 252))
+    img = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(img)
     gutter_w = 96
     grid_x0 = gutter_w + 6
@@ -84,27 +88,27 @@ def render(name, palette="pastel", text_color=(40, 40, 40), cols=5,
     row_h = (H - grid_top - 16) / len(SLOTS)
     if title:
         d.text((W // 2, 44), "第7周课程表", font=font(38, True),
-               fill=(30, 30, 30), anchor="mm")
+               fill=chrome, anchor="mm")
     # headers
     hy = grid_top - 52
     for c in range(cols):
         cx = grid_x0 + col_w * (c + 0.5)
         if header == "zhou":
             d.text((cx, hy), WD_ZH[c], font=font(30, True),
-                   fill=(50, 50, 50), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif header == "xingqi":
             d.text((cx, hy), "星期" + "一二三四五六日"[c],
-                   font=font(28, True), fill=(50, 50, 50), anchor="mm")
+                   font=font(28, True), fill=chrome, anchor="mm")
         elif header == "single":
             d.text((cx, hy), "一二三四五六日"[c], font=font(30, True),
-                   fill=(50, 50, 50), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif header == "en":
             d.text((cx, hy), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
                               "Sun"][c], font=font(28, True),
-                   fill=(50, 50, 50), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif header == "zhou-date":
             d.text((cx, hy - 6), WD_ZH[c] + " 12/23", font=font(24, True),
-                   fill=(50, 50, 50), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif header == "none":
             pass
     # gutter
@@ -112,23 +116,23 @@ def render(name, palette="pastel", text_color=(40, 40, 40), cols=5,
         top = grid_top + s * row_h
         if gutter == "stacked":
             d.text((gutter_w // 2, top + 26), str(2 * s + 1),
-                   font=font(26, True), fill=(90, 90, 90), anchor="mm")
+                   font=font(26, True), fill=chrome, anchor="mm")
             d.text((gutter_w // 2, top + 62), st, font=font(23),
-                   fill=(90, 90, 90), anchor="mm")
+                   fill=chrome, anchor="mm")
             d.text((gutter_w // 2, top + 94), en, font=font(23),
-                   fill=(90, 90, 90), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif gutter == "topbottom":
             d.text((gutter_w // 2, top + 30), st, font=font(24),
-                   fill=(90, 90, 90), anchor="mm")
+                   fill=chrome, anchor="mm")
             d.text((gutter_w // 2, top + row_h - 34), en, font=font(24),
-                   fill=(90, 90, 90), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif gutter == "startonly":
             d.text((gutter_w // 2, top + 30), st, font=font(24),
-                   fill=(90, 90, 90), anchor="mm")
+                   fill=chrome, anchor="mm")
         elif gutter == "section":
             d.text((gutter_w // 2, top + row_h / 2),
                    "%d-%d节" % (2 * s + 1, 2 * s + 2), font=font(25),
-                   fill=(90, 90, 90), anchor="mm")
+                   fill=chrome, anchor="mm")
     # gridlines under blocks
     if gridlines:
         for c in range(cols + 1):
@@ -237,9 +241,74 @@ def main():
     add("24-pastel-whitetext", *render("pwt",
                                        text_color=(255, 255, 255)))
 
+    # --- General-robustness variants (2026-12-26) ---
+    # Green SIS-style: uniform green cells, English codes.
+    add("21-green-sis", *render("gsis", palette="green", english=True,
+                                gap=2, radius=0, gridlines=True))
+    # WakeUp dark mode: near-black background, muted blocks, white
+    # text, single-char headers, start-only gutter.
+    add("22-wakeup-darkbg", *render(
+        "wud", palette="darkbg", bg=(18, 18, 24),
+        text_color=(240, 240, 240), chrome=(220, 220, 220),
+        header="single", gutter="startonly", title=False))
+    # Super-timetable style: pastel + @room + teacher + weeks.
+    add("23-super-style", *render("sup", extra=True,
+                                 header="zhou-date"))
+    # Low resolution + heavy JPEG.
+    add("24-lowres", base.resize((int(W * 0.32), int(H * 0.32)),
+                                 Image.LANCZOS), bt)
+    # Slight tilt (photo of a screen).
+    add("25-tilt1p5", base.rotate(1.5, resample=Image.BICUBIC,
+                                  fillcolor=(250, 250, 252)), bt)
+    # Whole-page browser screenshot: timetable occupies the middle
+    # ~55% width, sidebar menu + toolbar + weekday options below.
+    page = Image.new("RGB", (1800, 2600), (238, 238, 240))
+    pd = ImageDraw.Draw(page)
+    pd.rectangle([0, 0, 1800, 150], fill=(210, 210, 214))
+    pd.text((60, 75), "sis.example.edu.cn  My Weekly Schedule",
+            font=font(34), fill=(40, 40, 40), anchor="lm")
+    pd.rectangle([0, 150, 330, 2600], fill=(226, 230, 238))
+    for i, item in enumerate(["My Favorites", "Enrollment",
+                              "My Class Schedule", "Academic Records",
+                              "Personal Center", "Monday", "Tuesday"]):
+        pd.text((30, 260 + i * 90), item, font=font(30),
+                fill=(50, 60, 90), anchor="lm")
+    small = base.resize((int(W * 0.98), int(H * 0.98)), Image.LANCZOS)
+    page.paste(small, (380, 220))
+    oy = 220 + small.height + 60
+    pd.text((420, oy), "Display Options", font=font(32, True),
+            fill=(40, 40, 40), anchor="lm")
+    for i, wd in enumerate(["Monday", "Tuesday", "Wednesday",
+                            "Thursday", "Friday", "Saturday",
+                            "Sunday"]):
+        pd.text((420 + (i % 3) * 330, oy + 80 + (i // 3) * 70),
+                "[x] " + wd, font=font(30), fill=(40, 40, 40),
+                anchor="lm")
+    add("26-wholepage-browser", page, bt)
+    # Tablet landscape whole page: table is a small central region.
+    tab = Image.new("RGB", (2200, 1600), (240, 240, 242))
+    td = ImageDraw.Draw(tab)
+    td.rectangle([0, 0, 2200, 110], fill=(205, 205, 210))
+    td.text((50, 55), "My Weekly Schedule - Browser",
+            font=font(34), fill=(40, 40, 40), anchor="lm")
+    td.rectangle([0, 110, 420, 1600], fill=(224, 228, 236))
+    for i, item in enumerate(["Menu", "Enrollment", "Grades",
+                              "Wednesday", "Thursday"]):
+        td.text((36, 220 + i * 100), item, font=font(32),
+                fill=(50, 60, 90), anchor="lm")
+    tsmall = base.resize((int(W * 0.72), int(H * 0.72)), Image.LANCZOS)
+    tab.paste(tsmall, (760, 180))
+    add("27-tablet-smallregion", tab, bt)
+    # Duplicated overlap cell: an orange copy of the first cell
+    # pasted half-overlapping it (SIS overlap rendering).
+    dup = base.copy()
+    cell = base.crop((107, 201, 107 + 176, 201 + 290))
+    dup.paste(cell, (107 + 60, 201 + 150))
+    add("28-overlap-duplicate", dup, bt)
+
     with open(os.path.join(outdir, "truth.txt"), "w", encoding="utf-8") as tf:
         for name, (img, truth) in variants.items():
-            q = 35 if name == "09-jpeg-low" else 88
+            q = 30 if name in ("09-jpeg-low", "24-lowres") else 88
             img.save(os.path.join(outdir, name + ".jpg"), quality=q)
             for tname, wd, st, en, room in truth:
                 tf.write("%s | %s | %d | %s | %s | %s\n"

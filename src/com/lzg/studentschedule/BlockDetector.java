@@ -383,7 +383,10 @@ public final class BlockDetector {
                     / ((c.maxX - c.minX + 1) * (double) (c.maxY - c.minY + 1));
             if (fill < 0.30) continue;
             if (c.area * step * step < 0.0012 * w * h) continue;
-            if (bw >= 0.040 && bw <= 0.45 && bh >= 0.030 && bh <= 0.55) {
+            // bh floor 0.018 (not 0.030): in a whole-page screenshot
+            // the grid is a fraction of the page, so a 50-minute cell
+            // can be under 3% of the image height (tablet SIS page).
+            if (bw >= 0.040 && bw <= 0.45 && bh >= 0.018 && bh <= 0.55) {
                 kept.add(c);
             } else if (fill >= 0.55 && bw > 0.45 && bw <= 0.98
                     && bh >= 0.030 && bh <= 0.45) {
