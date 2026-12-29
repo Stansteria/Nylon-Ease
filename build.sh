@@ -13,7 +13,12 @@ BT="$ANDROID_HOME/build-tools/34.0.0"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 export PATH="$JAVA_HOME/bin:$BT:$ANDROID_HOME/platform-tools:$PATH"
 
-OUT="nylon-ease-1.21-debug.apk"
+# Defaults are the formal 1.22 release; override for local betas, e.g.
+#   OUT=nylon-ease-1.22-beta-debug.apk VERSION_CODE=66 \
+#   VERSION_NAME='1.22(beta)' ./build.sh
+OUT="${OUT:-nylon-ease-1.22-debug.apk}"
+VERSION_CODE="${VERSION_CODE:-65}"
+VERSION_NAME="${VERSION_NAME:-1.22}"
 rm -rf build
 mkdir -p build/gen build/classes build/dex build/aar build/res-compiled
 
@@ -55,7 +60,7 @@ aapt2 link -o build/unsigned.apk \
   --java build/gen \
   --extra-packages "$EXTRA_PACKAGES" \
   --min-sdk-version 34 --target-sdk-version 34 \
-  --version-code 44 --version-name '1.21' \
+  --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
   "${RES_ZIPS[@]}"
 
 # --- compile app sources against library classes ---

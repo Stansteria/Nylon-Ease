@@ -2,6 +2,9 @@ package com.lzg.studentschedule;
 
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.SharedPreferences;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -85,6 +88,21 @@ import java.util.Calendar;
  *    permission state, plus the OEM autostart/battery hint — so
  *    "icon wrong" can be told apart from "launcher cache" on the
  *    device itself.
+ *
+ * v1.21(beta) (user: after the eating icon it never changed
+ * again). The chain had three single points of failure, all fixed
+ * in IconSchedule + here: (a) only the NEXT boundary was armed, so
+ * one alarm swallowed by an OEM saver left no later alarm at all —
+ * now all eight boundaries in the next 24h are armed, each with
+ * its own PendingIntent; (b) the armed-boundary cache vetoed
+ * re-arming on the non-force path, so silently cancelled alarms
+ * stayed cancelled — now re-arming also happens when 30 minutes
+ * have passed since the last arm; (c) a launcher serving a cached
+ * bitmap was never nudged on automatic paths — now a period change
+ * since the last recorded calibration re-asserts the alias once.
+ * Plus (d) an independent persisted 15-minute JobScheduler chain
+ * (IconJobService) that self-heals a missed boundary even if every
+ * alarm is swallowed.
  */
 public final class IconSwitcher {
     private IconSwitcher() {}
@@ -95,10 +113,9 @@ public final class IconSwitcher {
             ".IconSleepy", ".IconReading", ".IconEating", ".IconLaptop",
             ".IconFun", ".IconLibrary", ".IconBedtime", ".IconAllnight",
     };
-    /** Start hour of each period, parallel to ALIASES. */
-    private static final int[] START_HOUR = {6, 9, 11, 13, 17, 19, 23, 1};
-    /** End hour (exclusive) of each period, parallel to ALIASES. */
-    private static final int[] END_HOUR = {9, 11, 13, 17, 19, 23, 1, 6};
+    /** Start/end hours live in IconSchedule (pure, desktop-tested). */
+    private static final int[] START_HOUR = IconSchedule.START_HOUR;
+    private static final int[] END_HOUR = IconSchedule.END_HOUR;
     /** Display names, parallel to ALIASES (Settings preview). */
     public static final String[] PERIOD_NAMES = {
             "犯困尼龙", "看书尼龙", "干饭尼龙", "看电脑尼龙",
@@ -107,16 +124,13 @@ public final class IconSwitcher {
     /** The alias enabled by default in the manifest (before first run). */
     private static final int MANIFEST_DEFAULT = 3; // IconLaptop
     private static long armedBoundaryMs = -1;
+    private static long lastArmedAtMs = 0;
+    private static final String PREFS = "icon_state";
+    private static final String KEY_LAST_PERIOD = "last_period";
+    private static final int JOB_ID = 6200;
 
     public static int periodForHour(int hour) {
-        if (hour >= 6 && hour < 9) return 0;
-        if (hour >= 9 && hour < 11) return 1;
-        if (hour >= 11 && hour < 13) return 2;
-        if (hour >= 13 && hour < 17) return 3;
-        if (hour >= 17 && hour < 19) return 4;
-        if (hour >= 19 && hour < 23) return 5;
-        if (hour >= 23 || hour < 1) return 6;
-        return 7; // 01-06
+        return IconSchedule.periodForHour(hour);
     }
 
     public static int currentPeriod() {
@@ -176,6 +190,11 @@ public final class IconSwitcher {
         } catch (Throwable t) {
             Log.w(TAG, "scheduleNext failed", t);
         }
+        try {
+            ensureJob(ctx);
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureJob failed", t);
+        }
     }
 
     public static synchronized void apply(Context ctx) {
@@ -197,11 +216,19 @@ public final class IconSwitcher {
         boolean[] effective = effectiveStates(pm, names);
         r.enabledBefore = singleEnabled(effective);
         boolean correct = isCorrect(effective, r.period);
-        if (correct && !force) {
+        // Launcher-cache nudge (v1.21(beta)): PM already correct but
+        // the period changed since our last recorded calibration —
+        // the launcher may still show the old bitmap, so re-assert
+        // once. Same period as last time: never write, stay calm.
+        boolean nudge = IconSchedule.shouldNudge(
+                correct, lastPeriod(ctx), r.period);
+        if (correct && !force && !nudge) {
             r.verified = true;
+            rememberPeriod(ctx, r.period);
             return r; // touch nothing: launcher stays calm
         }
-        writeState(pm, names, effective, r.period, force && correct);
+        writeState(pm, names, effective, r.period,
+                (force || nudge) && correct);
         r.changed = true;
         // Verify against a fresh read; some OEM builds drop the
         // first write when the app is in a restricted bucket.
@@ -212,10 +239,72 @@ public final class IconSwitcher {
             after = effectiveStates(pm, names);
         }
         r.verified = isCorrect(after, r.period);
+        rememberPeriod(ctx, r.period);
+        if (IconSchedule.shouldScheduleDelayedReassert(
+                r.changed, r.enabledBefore, r.period, nudge, force)) {
+            scheduleDelayedReassert(ctx);
+        }
         Log.i(TAG, "calibrate period=" + r.period + " before="
                 + r.enabledBefore + " changed=" + r.changed
-                + " verified=" + r.verified);
+                + " nudge=" + nudge + " verified=" + r.verified);
         return r;
+    }
+
+    /** Last period we calibrated for, or -1 (none / storage locked). */
+    private static int lastPeriod(Context ctx) {
+        try {
+            return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getInt(KEY_LAST_PERIOD, -1);
+        } catch (Throwable t) {
+            // Direct-boot before first unlock: credential storage is
+            // unavailable. Treat as no record (no nudge) rather
+            // than failing the calibration.
+            return -1;
+        }
+    }
+
+    private static void rememberPeriod(Context ctx, int period) {
+        try {
+            SharedPreferences.Editor e = ctx.getSharedPreferences(
+                    PREFS, Context.MODE_PRIVATE).edit();
+            e.putInt(KEY_LAST_PERIOD, period);
+            e.apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * One-shot +30s re-assert after a period switch (see
+     * IconSchedule.shouldScheduleDelayedReassert): PM is already
+     * written, this only nudges a launcher still serving the old
+     * bitmap. Exact alarm to IconSwitchReceiver with a distinct
+     * action; a second switch inside 30s simply overwrites it.
+     */
+    private static void scheduleDelayedReassert(Context ctx) {
+        try {
+            AlarmManager am = (AlarmManager)
+                    ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            armAction(ctx, am, 6300,
+                    System.currentTimeMillis()
+                            + IconSchedule.REASSERT_DELAY_MS,
+                    "com.lzg.studentschedule.ICON_REASSERT");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Delayed re-assert entry (receiver): force-write once, re-arm. */
+    public static synchronized void reassert(Context ctx) {
+        try {
+            calibrate(ctx, true);
+        } catch (Throwable t) {
+            Log.w(TAG, "reassert failed", t);
+        }
+        try {
+            scheduleNext(ctx, false);
+            ensureJob(ctx);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Alias index PackageManager currently has enabled, or -1. */
@@ -305,19 +394,7 @@ public final class IconSwitcher {
 
     /** Next period boundary strictly after now. */
     static long nextBoundaryMillis(long nowMs) {
-        Calendar cal = Calendar.getInstance();
-        cal.setTimeInMillis(nowMs);
-        long best = Long.MAX_VALUE;
-        for (int h : START_HOUR) {
-            Calendar c = (Calendar) cal.clone();
-            c.set(Calendar.HOUR_OF_DAY, h);
-            c.set(Calendar.MINUTE, 0);
-            c.set(Calendar.SECOND, 5);
-            c.set(Calendar.MILLISECOND, 0);
-            if (c.getTimeInMillis() <= nowMs) c.add(Calendar.DAY_OF_YEAR, 1);
-            best = Math.min(best, c.getTimeInMillis());
-        }
-        return best;
+        return IconSchedule.nextBoundaryMillis(nowMs);
     }
 
     public static synchronized void scheduleNext(Context ctx) {
@@ -325,25 +402,56 @@ public final class IconSwitcher {
     }
 
     public static synchronized void scheduleNext(Context ctx, boolean force) {
-        long at = nextBoundaryMillis(System.currentTimeMillis());
-        if (!force && at == armedBoundaryMs) return; // already armed
+        long now = System.currentTimeMillis();
+        long at = nextBoundaryMillis(now);
+        if (!IconSchedule.shouldRearm(force, at, armedBoundaryMs,
+                now, lastArmedAtMs)) {
+            return; // armed recently for this boundary
+        }
         AlarmManager am = (AlarmManager)
                 ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
-        arm(ctx, am, 6001, at);
-        // Dual insurance (v1.20 beta, phone icon late at 11:41):
+        // Arm EVERY boundary in the next 24h (v1.21(beta)), each
+        // with its own PendingIntent: if an OEM saver swallows the
+        // 13:00 alarm, 17:00/19:00/... still exist and flip the
+        // icon out of the eating period. Re-arming overwrites the
+        // same PendingIntents, so this stays idempotent.
+        long[] boundaries = IconSchedule.boundariesNext24h(now);
+        for (int p = 0; p < boundaries.length; p++) {
+            arm(ctx, am, 6100 + p, boundaries[p]);
+        }
+        // Dual insurance for the NEAREST boundary (v1.20 beta):
         // setAlarmClock is the one alarm class Doze/OEM savers may
         // not defer at all. Same boundary, separate PendingIntent;
         // whichever fires first flips the icon, the rest no-op.
         armAlarmClock(ctx, am, at);
         // Backups in case an OEM battery saver drops or indefinitely
-        // defers the first alarm: +1/+5/+15min. Each firing
-        // re-calibrates (write-only-on-mismatch) and re-arms the
-        // following boundary, so extra firings are harmless.
+        // defers the nearest boundary alarm: +1/+5/+15min. Each
+        // firing re-calibrates (write-only-on-mismatch) and re-arms,
+        // so extra firings are harmless.
         arm(ctx, am, 6002, at + 60_000L);
         arm(ctx, am, 6004, at + 300_000L);
         arm(ctx, am, 6003, at + 900_000L);
         armedBoundaryMs = at;
+        lastArmedAtMs = now;
+    }
+
+    /**
+     * Independent trigger chain (v1.21(beta)): persisted periodic
+     * job every 15 minutes (the platform minimum). Idempotent —
+     * if the job is already pending it is left alone.
+     */
+    static void ensureJob(Context ctx) {
+        JobScheduler js = (JobScheduler)
+                ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (js == null) return;
+        if (js.getPendingJob(JOB_ID) != null) return;
+        JobInfo job = new JobInfo.Builder(JOB_ID,
+                new ComponentName(ctx, IconJobService.class))
+                .setPeriodic(15L * 60_000L, 5L * 60_000L)
+                .setPersisted(true)
+                .build();
+        js.schedule(job);
     }
 
     /** Alarm-clock-class alarm for the boundary (never deferred). */
@@ -368,8 +476,15 @@ public final class IconSwitcher {
 
     private static void arm(Context ctx, AlarmManager am,
                             int requestCode, long at) {
+        armAction(ctx, am, requestCode, at,
+                "com.lzg.studentschedule.ICON_SWITCH");
+    }
+
+    private static void armAction(Context ctx, AlarmManager am,
+                                  int requestCode, long at,
+                                  String action) {
         Intent intent = new Intent(ctx, IconSwitchReceiver.class);
-        intent.setAction("com.lzg.studentschedule.ICON_SWITCH");
+        intent.setAction(action);
         PendingIntent pi = PendingIntent.getBroadcast(ctx, requestCode,
                 intent, PendingIntent.FLAG_UPDATE_CURRENT
                         | PendingIntent.FLAG_IMMUTABLE);

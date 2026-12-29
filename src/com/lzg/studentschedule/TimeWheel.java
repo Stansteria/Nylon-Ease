@@ -492,6 +492,8 @@ public final class TimeWheel {
         e.setTypeface(Fonts.bold(c));
         e.setGravity(Gravity.CENTER);
         e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        // setInputType resets typeface to system default; re-apply.
+        e.setTypeface(Fonts.bold(c));
         e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
         e.setSelectAllOnFocus(true);
         e.setSingleLine(true);

@@ -4,108 +4,83 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.util.Random;
-
 /**
- * Opening CG, zipper style (v0.14 rework per user feedback:
- * "动画背景可以换成原本的纯色+小棍子装饰，而且动画快一点，
- * 中间不要卡顿"):
+ * Opening CG v4 (user-confirmed sample splash-sample-v4.mp4,
+ * 1.22beta vc60), replacing the zipper opening:
  *
  * <ol>
- *   <li>Plain solid deep-purple curtain (no gradient, no fabric
- *       folds) scattered with small hand-drawn stick / sparkle
- *       marks, closed by a vertical zipper down the middle with
- *       "NYLON" printed across it. Nylon hangs at the top
- *       gripping the zipper pull.</li>
- *   <li>Nylon hauls the pull down the centre; the teeth part
- *       above the slider and the two halves peel open in a
- *       widening wedge (print and sticks split with them),
- *       revealing the homepage already laid out underneath —
- *       this view is a transparent overlay, so there is no
- *       flash or black frame.</li>
- *   <li>The sweep-off overlaps the end of the zip pull (no
- *       dead beat between phases) and Nylon hops aside waving.</li>
+ *   <li>0–0.72s: "Nylon Ease" letters bounce in one by one
+ *       (bundled badge font, deep purple) on the flat light
+ *       purple background. No shadow anywhere.</li>
+ *   <li>0.72–1.18s: cheer Nylon pops up below the wordmark,
+ *       screen centre (not over / around the letters).</li>
+ *   <li>1.18–1.45s: the skateboard slides in from the right
+ *       and stops under Nylon while it crouches to gather.</li>
+ *   <li>1.45–1.72s: small hop onto the board; at landing the
+ *       cheer pose cross-fades into the riding pose while the
+ *       standalone board fades out in sync (never two boards).</li>
+ *   <li>1.55–2.05s: the wordmark drifts up and fades out.</li>
+ *   <li>1.72–2.28s: facing right, rides to the tab-bar skate
+ *       spot (today tab centre, matching MainActivity's hidden
+ *       skateView) while the light-purple backdrop fades away
+ *       to reveal the homepage and floating nav bar beneath.
+ *       Nylon itself stays fully opaque the whole way.</li>
+ *   <li>2.28–2.40s: tiny settle bounce ending exactly on the
+ *       home skateView position/size for a seamless hand-over.</li>
  * </ol>
  *
- * ~1.7s total, tap to skip, cold start only. Anti-stutter:
- * bitmaps and the typeface are decoded once in the constructor
- * (before {@link #start()}), stick / teeth / stitch geometry is
- * pre-allocated in {@link #onSizeChanged}, and the frame loop is
- * a single reused Choreographer callback clocked by the vsync
- * frame timestamp. {@link #onDraw} allocates nothing, triggers
- * no layout, and batches teeth / stitches / sticks into a few
- * {@code drawLines} calls instead of hundreds of save/rotate/
- * round-rect draws. The motion curves keep a non-zero minimum
- * velocity and the phases overlap, so there is no point where
- * everything momentarily stops ("中间卡顿").
+ * 2.4s total, tap to skip, cold start only (MainActivity gates
+ * it). Anti-stutter: bitmaps + typeface decoded in the
+ * constructor before {@link #start()}, letter metrics measured
+ * once in {@link #onSizeChanged}, one reused Choreographer
+ * callback clocked by vsync, and {@link #onDraw} allocates
+ * nothing. Every motion segment is a quintic smootherstep /
+ * zero-end-velocity Hermite or a smootherstep tent bump, so
+ * velocity is continuous at every phase seam.
  */
 public final class SplashView extends View {
-    private static final long DURATION_MS = 1700;
+    private static final long DURATION_MS = 2400;
 
-    // Timeline (seconds). The pull moves from the very first
-    // frame (the grip dip is just body language, not a hold),
-    // and the sweep starts while the pull is still travelling,
-    // so the two phases hand over with no dead segment.
-    private static final float GRAB_END = 0.18f;    // grip dip only
-    private static final float ZIP_END = 1.22f;     // pull reaches bottom
-    private static final float SWEEP_START = 0.98f; // halves start off
-    private static final float SWEEP_END = 1.68f;   // halves gone, wave done
+    // Timeline (seconds), mirrors the confirmed v4 sample.
+    private static final float TEXT_END = 0.72f;    // letters in
+    private static final float POP_END = 1.18f;     // Nylon up
+    private static final float BOARD_END = 1.45f;   // board stops
+    private static final float ABOARD_END = 1.72f;  // on the board
+    private static final float FADE_START = 1.55f;  // wordmark out
+    private static final float FADE_END = 2.05f;
+    private static final float RIDE_END = 2.28f;    // at nav spot
+    private static final float SETTLE_END = 2.40f;  // settled
 
-    private static final int CURTAIN = Color.rgb(56, 32, 98);   // solid deep purple
-    private static final int TAPE = Color.rgb(38, 20, 68);      // zipper tape
-    private static final int TEETH = Color.rgb(216, 202, 238);  // pale teeth
-    private static final int TEETH_DARK = Color.rgb(150, 130, 190);
-    private static final int METAL = Color.rgb(226, 220, 240);  // slider / pull
-    private static final int METAL_DARK = Color.rgb(140, 126, 170);
-    private static final int STITCH = Color.argb(90, 230, 220, 250);
-    private static final int STICK = Color.argb(100, 216, 202, 238);
-    private static final int SUBTITLE = Color.argb(200, 216, 202, 238);
-    private static final int HIGHLIGHT = Color.argb(160, 255, 255, 255);
-
-    // Small-stick decoration: sticks plus a few 2-segment
-    // sparkles, all batched into one drawLines per curtain half.
-    private static final int STICK_COUNT = 34;
-    private static final int SPARKLE_COUNT = 6;
-    private static final int SEG_COUNT = STICK_COUNT + SPARKLE_COUNT * 2;
+    private static final String WORD = "Nylon Ease";
+    private static final float LETTER_STAGGER = 0.045f;
+    private static final float LETTER_DUR = 0.36f;
 
     private final Runnable onDone;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path path = new Path();
     private final RectF rect = new RectF();
     private final float density;
-    private final Typeface displayFont;
-    private Bitmap nylonBmp;   // gripping / pulling pose
-    private Bitmap waveBmp;    // goodbye wave at the end
+    private Bitmap cheerBmp;
+    private Bitmap skateBmp;
+    private Bitmap boardBmp;
 
-    // Stick spec (normalised centre, angle, half-length in dp),
-    // generated once; scaled to pixels in onSizeChanged.
-    private final float[] stickSpec = new float[SEG_COUNT * 4];
-    private final float[] stickSegs = new float[SEG_COUNT * 4];
-    // Pre-allocated batch buffers (sized in onSizeChanged).
-    private float[] teethEven = new float[0];
-    private float[] teethOdd = new float[0];
-    private float[] stitchSegs = new float[0];
-    private float printSize;
-    private float printBaseline;
+    // Letter layout, measured once per size (no per-frame alloc).
+    private final float[] letterX = new float[WORD.length()];
+    private float textSize;
+    private float textBaseline;
 
-    private long startNs;      // vsync timestamp of the first frame
-    private long frameNs;      // vsync timestamp of the latest frame
+    private long startNs;
+    private long frameNs;
     private boolean finished;
     private boolean running;
 
-    // One reused callback for the whole animation (no per-frame
-    // or per-start allocation), clocked by the Choreographer
-    // frame timestamp so drawing matches the display vsync.
     private final Choreographer.FrameCallback frameCallback =
             new Choreographer.FrameCallback() {
                 @Override public void doFrame(long frameTimeNs) {
@@ -127,13 +102,13 @@ public final class SplashView extends View {
         this.onDone = onDone;
         setClickable(true);
         density = getResources().getDisplayMetrics().density;
-        // Pre-decode everything the animation needs up front, so
-        // no decode / font load can hitch a mid-animation frame.
-        displayFont = Fonts.display(c);
-        nylonBmp = load(c, R.drawable.nylon_pet_idle);
-        waveBmp = load(c, R.drawable.nylon_pet_wave);
-        makeSticks();
-        textPaint.setTypeface(displayFont);
+        // Pre-decode everything up front: no mid-animation hitch.
+        Typeface font = Fonts.display(c);
+        cheerBmp = load(c, R.drawable.nylon_pet_cheer);
+        skateBmp = load(c, R.drawable.nylon_pet_skate);
+        boardBmp = load(c, R.drawable.nylon_skateboard);
+        textPaint.setTypeface(font);
+        textPaint.setColor(Theme.PURPLE_DEEP);
         textPaint.setTextAlign(Paint.Align.CENTER);
     }
 
@@ -147,68 +122,30 @@ public final class SplashView extends View {
         }
     }
 
-    /** Deterministic scatter of little sticks / sparkles. */
-    private void makeSticks() {
-        Random r = new Random(20261224L);
-        int i = 0;
-        for (int n = 0; n < STICK_COUNT; n++, i += 4) {
-            float fx = 0.04f + r.nextFloat() * 0.92f;
-            float fy = 0.03f + r.nextFloat() * 0.94f;
-            // Keep the NYLON print band clear so the wordmark
-            // stays clean; sticks live above and below it.
-            if (fy > 0.34f && fy < 0.54f && fx > 0.16f && fx < 0.84f) {
-                fy = fy < 0.44f ? 0.26f + r.nextFloat() * 0.06f
-                        : 0.58f + r.nextFloat() * 0.06f;
-            }
-            stickSpec[i] = fx;
-            stickSpec[i + 1] = fy;
-            stickSpec[i + 2] = r.nextFloat() * (float) Math.PI;
-            stickSpec[i + 3] = 4.5f + r.nextFloat() * 5.5f; // half-len dp
-        }
-        for (int n = 0; n < SPARKLE_COUNT; n++) {
-            float fx = 0.08f + r.nextFloat() * 0.84f;
-            float fy = r.nextBoolean()
-                    ? 0.06f + r.nextFloat() * 0.22f
-                    : 0.62f + r.nextFloat() * 0.32f;
-            float ang = r.nextFloat() * (float) Math.PI;
-            float half = 5f + r.nextFloat() * 3f;
-            // Two crossing segments per sparkle.
-            stickSpec[i] = fx;
-            stickSpec[i + 1] = fy;
-            stickSpec[i + 2] = ang;
-            stickSpec[i + 3] = half;
-            i += 4;
-            stickSpec[i] = fx;
-            stickSpec[i + 1] = fy;
-            stickSpec[i + 2] = ang + (float) Math.PI / 2f;
-            stickSpec[i + 3] = half * 0.72f;
-            i += 4;
-        }
-    }
-
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
         if (w == 0 || h == 0) return;
-        // Scale the stick decoration once per size, not per frame.
-        for (int i = 0; i < SEG_COUNT * 4; i += 4) {
-            float cx = stickSpec[i] * w;
-            float cy = stickSpec[i + 1] * h;
-            float dx = (float) Math.cos(stickSpec[i + 2])
-                    * stickSpec[i + 3] * density;
-            float dy = (float) Math.sin(stickSpec[i + 2])
-                    * stickSpec[i + 3] * density;
-            stickSegs[i] = cx - dx;
-            stickSegs[i + 1] = cy - dy;
-            stickSegs[i + 2] = cx + dx;
-            stickSegs[i + 3] = cy + dy;
+        // Fit the wordmark inside the width with side margins so
+        // it never clips at 360dp (or narrower / landscape).
+        float size = dp(56f);
+        textPaint.setTextSize(size);
+        float wordW = textPaint.measureText(WORD);
+        float maxW = w - dp(48f);
+        if (wordW > maxW) {
+            size *= maxW / wordW;
+            textPaint.setTextSize(size);
+            wordW = textPaint.measureText(WORD);
         }
-        // Batch buffers sized for the tallest possible seam.
-        int maxTeeth = (int) (h / dp(10f)) + 3;
-        teethEven = new float[maxTeeth * 4];
-        teethOdd = new float[maxTeeth * 4];
-        stitchSegs = new float[((int) (h / dp(11f)) + 3) * 4];
-        printSize = Math.min(w, h) * 0.155f;
-        printBaseline = h * 0.44f;
+        textSize = size;
+        textBaseline = h * 0.36f;
+        // Per-letter centre x from cumulative advances.
+        float x = (w - wordW) / 2f;
+        float[] widths = new float[WORD.length()];
+        textPaint.getTextWidths(WORD, widths);
+        for (int i = 0; i < WORD.length(); i++) {
+            letterX[i] = x + widths[i] / 2f;
+            x += widths[i];
+        }
     }
 
     public void start() {
@@ -250,128 +187,29 @@ public final class SplashView extends View {
         return v < 0f ? 0f : v > 1f ? 1f : v;
     }
 
-    /**
-     * Smoothstep blended with a linear term: eased at both ends
-     * but the velocity never reaches zero inside the phase, so
-     * the pull / sweep never visibly stalls mid-animation.
-     */
-    private static float flowCurve(float u, float linearShare) {
+    /** Quintic smootherstep: zero velocity/acceleration at ends. */
+    private static float smoother(float u) {
         u = clamp01(u);
-        float smooth = u * u * (3f - 2f * u);
-        return linearShare * u + (1f - linearShare) * smooth;
+        return u * u * u * (u * (u * 6f - 15f) + 10f);
     }
 
-    private static float easeOutCubic(float t) {
-        t = clamp01(t);
-        float u = 1f - t;
-        return 1f - u * u * u;
+    private static float hermite(float t, float t0, float t1,
+                                 float v0, float v1) {
+        return v0 + (v1 - v0) * smoother((t - t0) / (t1 - t0));
     }
 
-    /**
-     * Inner edge x of one curtain half at height y. Above the
-     * slider the halves have parted: the gap is widest at the top
-     * and narrows to the slider point (a zipper wedge). Below the
-     * slider the zipper is still closed, edge on the centre line.
-     */
-    private float edgeX(boolean left, float cx, float y,
-                        float pullY, float gapTop) {
-        float dir = left ? -1f : 1f;
-        if (y >= pullY) return cx;
-        float f = pullY <= 0f ? 1f : clamp01(1f - y / pullY);
-        // Slight S-curve so the peeled fabric bellies outward.
-        float belly = f * f * (3f - 2f * f);
-        return cx + dir * gapTop * belly;
+    /** Smootherstep tent bump over [t0,t1], 1 in the middle. */
+    private static float bump(float t, float t0, float t1) {
+        if (t <= t0 || t >= t1) return 0f;
+        float u = (t - t0) / (t1 - t0);
+        return u < 0.5f ? smoother(u * 2f) : smoother(2f - u * 2f);
     }
 
-    /** One curtain half (un-transformed; caller applies the sweep). */
-    private void curtainPath(boolean left, float cx, float w, float h,
-                             float pullY, float gapTop) {
-        float outerX = left ? -w * 0.06f : w * 1.06f;
-        path.reset();
-        path.moveTo(outerX, -h * 0.04f);
-        int steps = 20;
-        for (int i = 0; i <= steps; i++) {
-            float y = h * i / steps;
-            path.lineTo(edgeX(left, cx, y, pullY, gapTop), y);
-        }
-        path.lineTo(outerX, h * 1.04f);
-        path.close();
-    }
-
-    /**
-     * Zipper teeth along one side, batched: each tooth is a short
-     * thick round-capped segment (a pill), even/odd teeth in two
-     * drawLines calls. No per-tooth save/rotate/alloc.
-     */
-    private void drawTeeth(Canvas canvas, boolean left, float cx,
-                           float h, float pullY, float gapTop) {
-        float dir = left ? -1f : 1f;
-        float pitch = dp(10f);
-        int even = 0, odd = 0, index = 0;
-        for (float y = dp(4f); y < h; y += pitch, index++) {
-            float ex = edgeX(left, cx, y, pullY, gapTop);
-            boolean open = y < pullY - dp(6f);
-            // Closed seam: left/right teeth interlock, so offset
-            // the two sides by half a pitch.
-            float yy = open ? y : y + (left ? 0f : pitch * 0.5f);
-            float toothCx = ex + dir * dp(2f);
-            float[] buf = (index % 2 == 0) ? teethEven : teethOdd;
-            int at = (index % 2 == 0) ? even : odd;
-            if (at + 4 > buf.length) break;
-            buf[at] = toothCx - dp(1.3f);
-            buf[at + 1] = yy;
-            buf[at + 2] = toothCx + dp(1.3f);
-            buf[at + 3] = yy;
-            if (index % 2 == 0) even += 4; else odd += 4;
-        }
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(dp(4.6f));
-        paint.setColor(TEETH);
-        canvas.drawLines(teethEven, 0, even, paint);
-        paint.setColor(TEETH_DARK);
-        canvas.drawLines(teethOdd, 0, odd, paint);
-        paint.setStyle(Paint.Style.FILL);
-    }
-
-    /** The slider body + pull tab Nylon is hauling on. */
-    private void drawSlider(Canvas canvas, float cx, float pullY,
-                            float wobbleDeg, int alpha) {
-        canvas.save();
-        canvas.translate(cx, pullY);
-        canvas.rotate(wobbleDeg);
-        // Slider body: rounded trapezoid, metal with a dark throat.
-        paint.setColor(METAL);
-        paint.setAlpha(alpha);
-        rect.set(-dp(11f), -dp(13f), dp(11f), dp(10f));
-        canvas.drawRoundRect(rect, dp(5f), dp(5f), paint);
-        paint.setColor(METAL_DARK);
-        paint.setAlpha(alpha);
-        rect.set(-dp(6.5f), -dp(9f), dp(6.5f), dp(4f));
-        canvas.drawRoundRect(rect, dp(3f), dp(3f), paint);
-        paint.setColor(HIGHLIGHT);
-        paint.setAlpha(alpha * 160 / 255);
-        rect.set(-dp(9f), -dp(12f), dp(9f), -dp(8.5f));
-        canvas.drawRoundRect(rect, dp(2f), dp(2f), paint);
-        // Bridge + pull tab hanging below, swinging a little.
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(3.4f));
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setColor(METAL_DARK);
-        paint.setAlpha(alpha);
-        canvas.drawLine(0f, dp(8f), 0f, dp(16f), paint);
-        paint.setColor(METAL);
-        paint.setAlpha(alpha);
-        rect.set(-dp(7.5f), dp(15f), dp(7.5f), dp(38f));
-        canvas.drawRoundRect(rect, dp(7f), dp(7f), paint);
-        paint.setStrokeWidth(dp(2.4f));
-        paint.setColor(METAL_DARK);
-        paint.setAlpha(alpha);
-        rect.set(-dp(3.6f), dp(21f), dp(3.6f), dp(32f));
-        canvas.drawRoundRect(rect, dp(3.6f), dp(3.6f), paint);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setAlpha(255);
-        canvas.restore();
+    /** Overshoot pop for letters / Nylon entrance. */
+    private static float pop(float u) {
+        u = clamp01(u);
+        float s = smoother(u);
+        return s + 0.18f * (float) Math.sin(u * Math.PI) * (1f - u);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -379,134 +217,150 @@ public final class SplashView extends View {
         if (w == 0 || h == 0) return;
         float t = elapsedMs() / 1000f;
         float cx = w / 2f;
-        float unit = Math.min(w, h);
 
-        // Zipper progress: one continuous pull from the first
-        // frame to the bottom, velocity never zero mid-phase.
-        float zip = flowCurve(t / ZIP_END, 0.38f);
-        float pullTop = h * 0.10f;
-        float pullBottom = h * 0.90f;
-        float pullY = pullTop + (pullBottom - pullTop) * zip;
-        // Wedge gap at the top grows as more zipper opens; the
-        // sweep (overlapping the pull's tail) then carries the
-        // halves off-screen.
-        float gapTop = w * 0.30f * easeOutCubic(zip * 1.15f);
-        float sweep = flowCurve((t - SWEEP_START)
-                / (SWEEP_END - SWEEP_START), 0.30f);
-        float wordAlpha = 1f - clamp01(sweep * 1.6f);
+        // Flat light-purple backdrop; fades only during the ride
+        // so the homepage + nav bar are revealed beneath Nylon.
+        float bgAlpha = 1f - smoother((t - ABOARD_END)
+                / (RIDE_END - ABOARD_END));
+        if (bgAlpha > 0f) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Theme.BG);
+            paint.setAlpha(Math.round(255f * bgAlpha));
+            canvas.drawRect(0f, 0f, w, h, paint);
+            paint.setAlpha(255);
+        }
 
-        for (int side = 0; side < 2; side++) {
-            boolean left = side == 0;
-            float dir = left ? -1f : 1f;
-            canvas.save();
-            if (sweep > 0f) {
-                canvas.translate(dir * sweep * w * 0.66f,
-                        -sweep * h * 0.02f);
-                canvas.rotate(dir * sweep * 6f, left ? 0f : w, h * 0.5f);
+        // ---- Wordmark: per-letter bounce in, drift up + fade out.
+        float fade = smoother((t - FADE_START) / (FADE_END - FADE_START));
+        if (fade < 1f) {
+            float rise = fade * dp(55f);
+            int alpha = Math.round(255f * (1f - fade));
+            textPaint.setTextSize(textSize);
+            for (int i = 0; i < WORD.length(); i++) {
+                char ch = WORD.charAt(i);
+                if (ch == ' ') continue;
+                float u = (t - i * LETTER_STAGGER) / LETTER_DUR;
+                if (u <= 0f) continue;
+                float p = pop(u);
+                float scale = 0.3f + 0.7f * p;
+                float drop = (1f - smoother(u)) * dp(26f)
+                        - bump(t, i * LETTER_STAGGER,
+                                i * LETTER_STAGGER + LETTER_DUR)
+                                * dp(6f);
+                canvas.save();
+                canvas.translate(letterX[i],
+                        textBaseline - rise + drop);
+                canvas.scale(scale, scale);
+                textPaint.setAlpha(alpha);
+                canvas.drawText(WORD, i, i + 1, 0f, 0f, textPaint);
+                canvas.restore();
             }
-
-            // Curtain half: one flat solid colour, and the same
-            // path reused as the clip (built once per half).
-            curtainPath(left, cx, w, h, pullY, gapTop);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(CURTAIN);
-            paint.setAlpha(255);
-            canvas.drawPath(path, paint);
-
-            canvas.save();
-            canvas.clipPath(path);
-
-            // Small-stick decoration, clipped to this half so it
-            // splits and sweeps away with the curtain.
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(dp(2.2f));
-            paint.setColor(STICK);
-            canvas.drawLines(stickSegs, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha(255);
-
-            // Zipper tape + stitching beside the seam (closed part).
-            paint.setColor(TAPE);
-            float tapeW = dp(15f);
-            rect.set(left ? cx - tapeW : cx, pullY - dp(8f),
-                    left ? cx : cx + tapeW, h);
-            canvas.drawRect(rect, paint);
-            float stitchX = cx + dir * dp(11f);
-            int stitches = 0;
-            for (float y = pullY + dp(2f); y < h; y += dp(11f)) {
-                if (stitches + 4 > stitchSegs.length) break;
-                stitchSegs[stitches] = stitchX;
-                stitchSegs[stitches + 1] = y;
-                stitchSegs[stitches + 2] = stitchX;
-                stitchSegs[stitches + 3] = y + dp(6f);
-                stitches += 4;
-            }
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1.6f));
-            paint.setColor(STITCH);
-            canvas.drawLines(stitchSegs, 0, stitches, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha(255);
-
-            // Printed brand, clipped to this half so it splits
-            // open with the curtain.
-            textPaint.setTextSize(printSize);
-            textPaint.setColor(Color.WHITE);
-            textPaint.setAlpha(Math.round(255 * wordAlpha));
-            canvas.drawText("NYLON", cx, printBaseline, textPaint);
-            textPaint.setTextSize(dp(29f));
-            textPaint.setColor(SUBTITLE);
-            textPaint.setAlpha(Math.round(200 * wordAlpha));
-            canvas.drawText("N y l o n   E a s e", cx,
-                    printBaseline + dp(56f), textPaint);
             textPaint.setAlpha(255);
-            canvas.restore();
-
-            // Teeth ride on top of the fabric edge.
-            drawTeeth(canvas, left, cx, h, pullY, gapTop);
-            canvas.restore();
         }
 
-        // Slider + pull tab (above both halves), fading as the
-        // halves sweep off.
-        float wobble = zip > 0f && zip < 1f
-                ? 5f * (float) Math.sin(t * 11f) : 0f;
-        if (sweep < 0.55f) {
-            drawSlider(canvas, cx, pullY, wobble,
-                    Math.round(255 * (1f - clamp01(sweep * 2f))));
-        }
+        if (cheerBmp == null) return;
 
-        // Nylon: grips the pull and hauls it down with a working
-        // bob + lean; as the sweep overlaps in, the same base
-        // position gains the hop-aside offset, so the hand-over
-        // is continuous (no pose/position jump, no stall).
-        Bitmap bmp = sweep > 0.15f && waveBmp != null ? waveBmp : nylonBmp;
-        if (bmp != null) {
-            float petH = Math.min(dp(150f), unit * 0.34f);
-            float aspect = bmp.getWidth() / (float) bmp.getHeight();
-            float petW = petH * aspect;
-            float grab = clamp01(t / GRAB_END);
-            float dip = (float) Math.sin(grab * Math.PI) * dp(7f)
-                    * (1f - sweep);
-            float tug = zip > 0f && zip < 1f
-                    ? (float) Math.sin(t * 11f) * (1f - sweep) : 0f;
-            float hop = (float) Math.sin(clamp01(sweep) * Math.PI);
-            float petCx = cx + petW * 0.34f + sweep * w * 0.34f;
-            float petCy = pullY + dp(26f) + petH * 0.30f + dip
-                    + tug * dp(3.5f)
-                    - hop * dp(46f) - sweep * h * 0.06f;
-            float rot = (-7f + tug * 3.5f + zip * 4f) * (1f - sweep)
-                    + 6f * (float) Math.sin(t * 9f) * sweep * (1f - sweep);
-            float alpha = 1f - clamp01((sweep - 0.55f) / 0.45f);
-            canvas.save();
-            canvas.translate(petCx, petCy);
-            canvas.rotate(rot);
-            rect.set(-petW / 2f, -petH / 2f, petW / 2f, petH / 2f);
-            paint.setAlpha(Math.round(255 * alpha));
-            canvas.drawBitmap(bmp, null, rect, paint);
+        // ---- Geometry anchors (dp-based, matches MainActivity).
+        float petH = Math.min(dp(150f), Math.min(w, h) * 0.42f);
+        float homeCx = cx;
+        float homeCy = textBaseline + dp(118f);
+        float boardW = dp(112f);
+        float boardCy = homeCy + petH * 0.46f;
+        float aboardH = dp(132f);
+        float aboardCy = boardCy - aboardH * 0.36f;
+        float navCx = dp(20f) + (w - dp(40f)) / 10f;
+        float navCy = h - dp(98f);
+
+        // ---- Standalone board: slides in from the right, then
+        // fades out in sync with the pose cross-fade (no doubles).
+        float poseMix = smoother((t - 1.56f) / (ABOARD_END - 1.56f));
+        if (boardBmp != null && t >= POP_END && poseMix < 1f) {
+            float boardCx = hermite(t, POP_END, BOARD_END,
+                    w + boardW * 0.6f, homeCx);
+            float bAspect = boardBmp.getWidth()
+                    / (float) boardBmp.getHeight();
+            float boardH = boardW / bAspect;
+            rect.set(boardCx - boardW / 2f, boardCy - boardH / 2f,
+                    boardCx + boardW / 2f, boardCy + boardH / 2f);
+            paint.setAlpha(Math.round(255f * (1f - poseMix)));
+            canvas.drawBitmap(boardBmp, null, rect, paint);
             paint.setAlpha(255);
-            canvas.restore();
         }
+
+        if (t < TEXT_END) return; // Nylon not on stage yet
+
+        // ---- Nylon state per phase.
+        float petCx, petCy, drawH, rot = 0f, scaleY = 1f;
+        if (t < POP_END) {
+            // Pop up below the wordmark, screen centre.
+            float u = (t - TEXT_END) / (POP_END - TEXT_END);
+            float p = pop(u);
+            drawH = petH * (0.55f + 0.45f * p);
+            petCx = homeCx;
+            petCy = homeCy + (1f - smoother(u)) * dp(64f)
+                    - bump(t, TEXT_END, POP_END) * dp(10f);
+            rot = -3f * bump(t, TEXT_END, POP_END);
+        } else if (t < BOARD_END) {
+            // Crouch / gather while the board slides in.
+            float crouch = bump(t, POP_END, BOARD_END);
+            drawH = petH;
+            petCx = homeCx;
+            petCy = homeCy + crouch * dp(7f);
+            scaleY = 1f - 0.07f * crouch;
+        } else if (t < ABOARD_END) {
+            // Small hop onto the board.
+            petCx = homeCx;
+            petCy = hermite(t, BOARD_END, ABOARD_END, homeCy, aboardCy)
+                    - bump(t, BOARD_END, ABOARD_END) * dp(30f);
+            drawH = hermite(t, BOARD_END, ABOARD_END, petH, aboardH);
+            rot = -3f * bump(t, BOARD_END, ABOARD_END);
+            scaleY = 1f - 0.05f * bump(t, ABOARD_END - 0.07f,
+                    ABOARD_END + 0.05f);
+        } else if (t < RIDE_END) {
+            // Ride facing right to the tab-bar skate spot.
+            petCx = hermite(t, ABOARD_END, RIDE_END, homeCx, navCx);
+            float u = clamp01((t - ABOARD_END) / (RIDE_END - ABOARD_END));
+            float bob = (1f - (float) Math.cos(u * Math.PI * 4f)) * 0.5f
+                    * bump(t, ABOARD_END, RIDE_END) * dp(1.5f);
+            petCy = hermite(t, ABOARD_END, RIDE_END, aboardCy, navCy)
+                    + bob - bump(t, RIDE_END - 0.10f, SETTLE_END)
+                            * dp(2f);
+            drawH = hermite(t, ABOARD_END, RIDE_END, aboardH, dp(40f));
+            rot = 2.5f * bump(t, ABOARD_END, RIDE_END);
+        } else {
+            // Settled exactly on the home skateView spot.
+            petCx = navCx;
+            petCy = navCy - bump(t, RIDE_END - 0.10f, SETTLE_END)
+                    * dp(2f);
+            drawH = dp(40f);
+        }
+        scaleY -= 0.04f * bump(t, RIDE_END - 0.02f, SETTLE_END);
+
+        // Draw cheer and/or riding pose (cross-fade at landing).
+        // Facing: cheer is front-facing, skate pose faces right;
+        // scaleX is +1 at every instant, never mirrored.
+        if (poseMix < 1f) {
+            drawPet(canvas, cheerBmp, petCx, petCy, drawH, rot, scaleY,
+                    Math.round(255f * (1f - poseMix)));
+        }
+        if (poseMix > 0f && skateBmp != null) {
+            drawPet(canvas, skateBmp, petCx, petCy, drawH, rot, scaleY,
+                    Math.round(255f * poseMix));
+        }
+    }
+
+    private void drawPet(Canvas canvas, Bitmap bmp, float cx, float cy,
+                         float drawH, float rot, float scaleY, int alpha) {
+        float aspect = bmp.getWidth() / (float) bmp.getHeight();
+        float drawW = drawH * aspect;
+        canvas.save();
+        canvas.translate(cx, cy);
+        canvas.rotate(rot);
+        canvas.scale(1f, scaleY); // facing right, always
+        rect.set(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f);
+        paint.setAlpha(alpha);
+        canvas.drawBitmap(bmp, null, rect, paint);
+        paint.setAlpha(255);
+        canvas.restore();
     }
 }

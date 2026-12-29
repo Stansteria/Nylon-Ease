@@ -13,12 +13,12 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -26,7 +26,6 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -79,7 +78,6 @@ public class MainActivity extends Activity {
     private float cfgWidthDp = -1f, cfgHeightDp = -1f;
     private int lastCfgW = -1, lastCfgH = -1;
     private ScrollView pageScroll;
-    private int pendingScrollY = -1;
     private final boolean[] enteredTabs = new boolean[5];
     private TextView heroChip;
     private String todaySignature = "";
@@ -98,6 +96,19 @@ public class MainActivity extends Activity {
     private int monthYear = -1, monthMonth = -1; // month 0-based
     private String monthSelectedDate = "";
     private LinearLayout monthBox;
+    // Month-cell tap bounce (v1.22): tapping a date rebuilds the whole
+    // grid, so the tapped date is remembered and the freshly built
+    // selected cell plays the bounce. Only one bounce runs at a time.
+    private String monthBounceDate = "";
+    private android.animation.ValueAnimator monthBounceAnim;
+    private View monthBounceView;
+    // Week/month seg sticky spring (parity with web SW v27): tapping
+    // rebuilds the page, so the previous mode is remembered and the
+    // freshly built indicator springs from the old side to the new
+    // one, left/right edges on different stiffnesses (stretch then
+    // settle). Null = place directly (first build / rotation).
+    private Boolean segAnimFromMonth;
+    private Spring.Animation segAnimL, segAnimR;
     // Week view selected weekday (1=Mon..7=Sun); 0 = today.
     private int weekSelectedWd = 0;
     // Dynamic unlock/clock receiver for icon calibration (v0.17):
@@ -107,9 +118,27 @@ public class MainActivity extends Activity {
     // Auto update prompt (v1.21): at most one dialog at a time.
     private boolean updateDialogOpen;
 
+    /**
+     * Cross-device sync and login were removed (privacy): wipe any
+     * stored account/token left by earlier betas. Local data stays.
+     */
+    private void clearLegacySyncData() {
+        getSharedPreferences("sync", MODE_PRIVATE).edit().clear().apply();
+        try {
+            java.security.KeyStore ks =
+                    java.security.KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias("nylon_sync_token")) {
+                ks.deleteEntry("nylon_sync_token");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         db = Db.get(this);
+        clearLegacySyncData();
         IconSwitcher.applyAndSchedule(this);
         AnonymousStats.ping(this);
         eventsMonthMode = getSharedPreferences("ui", MODE_PRIVATE)
@@ -178,21 +207,27 @@ public class MainActivity extends Activity {
                 ? getIntent().getIntExtra("tab", TAB_TODAY) : TAB_TODAY;
         showPage(startTab, false);
 
-        // Opening CG on cold start from the launcher (not widget taps):
-        // deep-purple paper tears open the white NYLON, then the whole
-        // sheet tears apart to reveal this homepage. Tap to skip.
+        // Opening CG v4 on cold start from the launcher (not widget
+        // taps): "Nylon Ease" letters bounce in, cheer Nylon pops up
+        // below the wordmark, hops on the skateboard and rides to
+        // the tab-bar spot. Tap to skip.
         boolean fromWidget = getIntent() != null && getIntent().hasExtra("tab");
         if (saved == null && !fromWidget) {
+            // The splash Nylon ends its ride exactly on the
+            // tab-bar skate spot; hide the home skateView until
+            // the overlay is removed so there are never two
+            // Nylons and the hand-over does not jump.
+            skateView.setVisibility(View.INVISIBLE);
             final SplashView[] splashRef = new SplashView[1];
             SplashView splash = new SplashView(this, new Runnable() {
                 @Override public void run() {
-                    // Tear finished: the homepage is already revealed
-                    // beneath the paper, so just remove the overlay —
-                    // no fade (that would flash the paper back in).
+                    // Splash done: backdrop already faded to reveal
+                    // the homepage; just remove the overlay.
                     final SplashView sp = splashRef[0];
                     if (sp != null && sp.getParent() != null) {
                         ((FrameLayout) sp.getParent()).removeView(sp);
                     }
+                    skateView.setVisibility(View.VISIBLE);
                 }
             });
             splashRef[0] = splash;
@@ -263,7 +298,6 @@ public class MainActivity extends Activity {
         // callbacks with the same size must not rebuild again.
         if (w == lastCfgW && h == lastCfgH) return;
         lastCfgW = w; lastCfgH = h;
-        if (pageScroll != null) pendingScrollY = pageScroll.getScrollY();
         showPage(currentTab, false);
         tabBar.post(new Runnable() {
             @Override public void run() { moveIndicator(currentTab, false); }
@@ -705,6 +739,88 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Long-press hint line (user, matching web): grows from the
+     *  centre of its own bounds to both ends over 650ms, shrinks
+     *  back to the centre in 120ms on release. Bounds are exactly
+     *  the dashed line (week) or the date cell inset (month), so
+     *  it never extends beyond them. */
+    private static final class LongPressHintView extends View {
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private float fraction = 0f;
+        private android.animation.ValueAnimator animator;
+
+        LongPressHintView(android.content.Context c) {
+            super(c);
+            setClickable(false);
+            setFocusable(false);
+        }
+
+        void startExpand() {
+            cancelAnimator();
+            fraction = 0f;
+            animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(LongPressHint.EXPAND_MS);
+            animator.setInterpolator(
+                    new android.view.animation.LinearInterpolator());
+            animator.addUpdateListener(
+                    new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                        @Override public void onAnimationUpdate(
+                                android.animation.ValueAnimator a) {
+                            fraction = (Float) a.getAnimatedValue();
+                            invalidate();
+                        }
+                    });
+            animator.start();
+        }
+
+        void shrink() {
+            if (fraction <= 0f) { cancelAnimator(); return; }
+            cancelAnimator();
+            animator = android.animation.ValueAnimator.ofFloat(fraction, 0f);
+            animator.setDuration(LongPressHint.SHRINK_MS);
+            animator.setInterpolator(
+                    new android.view.animation.DecelerateInterpolator());
+            animator.addUpdateListener(
+                    new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                        @Override public void onAnimationUpdate(
+                                android.animation.ValueAnimator a) {
+                            fraction = (Float) a.getAnimatedValue();
+                            invalidate();
+                        }
+                    });
+            animator.start();
+        }
+
+        /** Long-press fired: show the full line, then retract. */
+        void finish() {
+            cancelAnimator();
+            fraction = 1f;
+            invalidate();
+            shrink();
+        }
+
+        private void cancelAnimator() {
+            if (animator != null) { animator.cancel(); animator = null; }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelAnimator();
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            if (fraction <= 0f) return;
+            float cx = getWidth() / 2f;
+            float half = LongPressHint.halfWidth(getWidth(), fraction);
+            float y = getHeight() / 2f;
+            paint.setColor(Theme.PURPLE_DEEP);
+            paint.setStrokeWidth(Ui.dp(getContext(), 3f));
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            cv.drawLine(cx - half, y, cx + half, y, paint);
+        }
+    }
+
     /** Timetable purple grid with cute rounded corners (user:
      *  small rounded corners on all four sides, like Nylon).
      *  Draws the outer rounded frame plus inner day/hour lines
@@ -770,6 +886,14 @@ public class MainActivity extends Activity {
                                      final Runnable action,
                                      final boolean[] suppressClick,
                                      final boolean consumeDown) {
+        attachTrueLongPress(v, action, suppressClick, consumeDown, null);
+    }
+
+    private void attachTrueLongPress(final View v,
+                                     final Runnable action,
+                                     final boolean[] suppressClick,
+                                     final boolean consumeDown,
+                                     final LongPressHintView hint) {
         final float[] downAt = new float[2];
         final boolean[] pressing = {false};
         final long[] startMs = {0};
@@ -778,6 +902,7 @@ public class MainActivity extends Activity {
                 if (!pressing[0]) return;
                 if (System.currentTimeMillis() - startMs[0] < 650) return;
                 pressing[0] = false;
+                if (hint != null) hint.finish();
                 if (suppressClick != null) suppressClick[0] = true;
                 v.performHapticFeedback(
                         android.view.HapticFeedbackConstants.LONG_PRESS);
@@ -795,6 +920,7 @@ public class MainActivity extends Activity {
                         startMs[0] = System.currentTimeMillis();
                         view.removeCallbacks(fire);
                         view.postDelayed(fire, 650);
+                        if (hint != null) hint.startExpand();
                         return consumeDown;
                     case android.view.MotionEvent.ACTION_MOVE:
                         if (pressing[0]
@@ -804,12 +930,14 @@ public class MainActivity extends Activity {
                                         > Ui.dp(MainActivity.this, 14))) {
                             pressing[0] = false;
                             view.removeCallbacks(fire);
+                            if (hint != null) hint.shrink();
                         }
                         return consumeDown;
                     case android.view.MotionEvent.ACTION_UP:
                     case android.view.MotionEvent.ACTION_CANCEL:
                         pressing[0] = false;
                         view.removeCallbacks(fire);
+                        if (hint != null) hint.shrink();
                         return consumeDown;
                     default:
                         return false;
@@ -944,6 +1072,15 @@ public class MainActivity extends Activity {
 
     // ---------- page dispatch ----------
     private void showPage(int tab, boolean animateTab) {
+        // Same-tab rebuilds (edits)
+        // must keep the scroll position instead of jumping back
+        // to the top; only real tab switches start at the top.
+        // Capture fresh on every rebuild: the old cross-rebuild
+        // field got stuck at 0 after a top-of-page rebuild and
+        // never captured the real position again.
+        final int restoreY = ScrollPolicy.restoreY(animateTab,
+                tab == currentTab,
+                pageScroll != null ? pageScroll.getScrollY() : 0);
         currentTab = tab;
         hideNylonOverlay(false);
         overlayHandler.removeCallbacksAndMessages(null);
@@ -973,9 +1110,6 @@ public class MainActivity extends Activity {
                         : gridPage ? 48 : 64),
                 pad, Ui.dpi(this, isLandscape() ? 116 : 140));
         scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
-        content.removeAllViews();
-        content.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-
         heroView = null;
         heroGold = null;
         switch (tab) {
@@ -984,6 +1118,17 @@ public class MainActivity extends Activity {
             case TAB_EVENTS: buildEvents(page); break;
             case TAB_SETTINGS: buildSettings(page); break;
             default: buildTodos(page); break;
+        }
+        // Build the new page fully BEFORE swapping it in, and
+        // keep the old page on screen until then. Removing all
+        // views first left one blank frame (background only)
+        // on every rebuild: the visible flicker. Adding the
+        // new page on top and only then dropping the old one
+        // makes the swap atomic within a single frame.
+        content.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        for (int i = content.getChildCount() - 1; i >= 0; i--) {
+            View child = content.getChildAt(i);
+            if (child != scroll) content.removeViewAt(i);
         }
         // Home hero oval reacts to scrolling with gentle
         // scale/parallax only. The gold flow is purely
@@ -1010,11 +1155,30 @@ public class MainActivity extends Activity {
             }
         }
         // Random, low-frequency Nylon cameos (v0.9).
-        if (pendingScrollY > 0) {
-            final int y = pendingScrollY;
-            pendingScrollY = -1;
+        if (restoreY > 0) {
+            // Restore once the new page is laid out (scrollTo
+            // before layout clamps to 0 = jump to top), still
+            // before its first frame is drawn so there is no
+            // visible flash of the top either.
+            scroll.getViewTreeObserver().addOnPreDrawListener(
+                    new android.view.ViewTreeObserver
+                            .OnPreDrawListener() {
+                        @Override public boolean onPreDraw() {
+                            scroll.getViewTreeObserver()
+                                    .removeOnPreDrawListener(this);
+                            scroll.scrollTo(0, restoreY);
+                            return true;
+                        }
+                    });
+            // Backup: if content height settled after pre-draw
+            // and the restore got clamped, re-apply once.
             scroll.post(new Runnable() {
-                @Override public void run() { scroll.scrollTo(0, y); }
+                @Override public void run() {
+                    if (scroll.getScrollY() == 0
+                            && pageScroll == scroll) {
+                        scroll.scrollTo(0, restoreY);
+                    }
+                }
             });
         }
         if (tab == TAB_EVENTS) scheduleEventPeek();
@@ -1978,9 +2142,16 @@ public class MainActivity extends Activity {
 
             LinearLayout right = Ui.column(this);
             Ui.margins(right, this, 12, 0, 0, 0);
-            right.addView(new DashedLineView(this,
+            // Hint line shares the dashed line's exact bounds:
+            // grows centre->ends inside the horizontal line only.
+            FrameLayout lineFrame = new FrameLayout(this);
+            lineFrame.addView(new DashedLineView(this,
                     nowHour ? Theme.ACCENT_PINK : Theme.PURPLE_LIGHT),
-                    Ui.lp(-1, Ui.dpi(this, 10)));
+                    new FrameLayout.LayoutParams(-1, -1));
+            final LongPressHintView hint = new LongPressHintView(this);
+            lineFrame.addView(hint,
+                    new FrameLayout.LayoutParams(-1, -1));
+            right.addView(lineFrame, Ui.lp(-1, Ui.dpi(this, 10)));
             boolean any = false;
             for (Db.Event e : dayTimed) {
                 int eh = e.startMin / 60;
@@ -2005,7 +2176,7 @@ public class MainActivity extends Activity {
                     editEvent(null, fDate,
                             Math.min(fHour, 23) * 60);
                 }
-            }, null, true);
+            }, null, true, hint);
             list.addView(row);
         }
         panel.addView(list);
@@ -2229,14 +2400,27 @@ public class MainActivity extends Activity {
     // peek overlay is scheduled by
     // showPage for the whole events tab, so it shows in both modes.
 
-    /** Week/month capsule toggle under the events header. */
+    /** Week/month capsule toggle under the events header. The
+     *  selected pill is a sticky-spring indicator (same two-edge
+     *  springs as the web seg: leading edge stiffer, trailing edge
+     *  softer, so it stretches then settles). */
     private View eventsModeToggle() {
-        LinearLayout bar = Ui.row(this);
+        final FrameLayout bar = new FrameLayout(this);
         bar.setBackground(Ui.pill(this, Theme.GLASS_STRONG));
         bar.setElevation(0f);
-        int p = Ui.dpi(this, 4);
-        bar.setPadding(p, p, p, p);
+        final int p = Ui.dpi(this, 4);
         Ui.margins(bar, this, 0, 14, 0, 0);
+        final View indicator = new View(this);
+        indicator.setBackground(Ui.pill(this, Theme.PURPLE));
+        indicator.setElevation(0f);
+        final FrameLayout.LayoutParams ilp =
+                new FrameLayout.LayoutParams(0, -1);
+        ilp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
+        ilp.setMargins(p, p, 0, p);
+        indicator.setLayoutParams(ilp);
+        bar.addView(indicator);
+        LinearLayout row = Ui.row(this);
+        row.setPadding(p, p, p, p);
         String[] labels = {"周视图", "月视图"};
         for (int i = 0; i < 2; i++) {
             final boolean month = i == 1;
@@ -2245,15 +2429,13 @@ public class MainActivity extends Activity {
                     selected ? Color.WHITE : Theme.INK_SECONDARY, true);
             t.setGravity(Gravity.CENTER);
             t.setElevation(0f);
-            if (selected) {
-                t.setBackground(Ui.pill(this, Theme.PURPLE));
-            }
             t.setPadding(0, Ui.dpi(this, 9), 0, Ui.dpi(this, 9));
             Glass.applyPressFeedback(t);
             t.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     if (eventsMonthMode == month) return;
                     vibrate(16, 90);
+                    segAnimFromMonth = eventsMonthMode;
                     eventsMonthMode = month;
                     getSharedPreferences("ui", MODE_PRIVATE).edit()
                             .putBoolean("events_month_mode", month)
@@ -2261,9 +2443,60 @@ public class MainActivity extends Activity {
                     showPage(TAB_EVENTS, false);
                 }
             });
-            bar.addView(t, Ui.lp(0, -2, 1));
+            row.addView(t, Ui.lp(0, -2, 1));
         }
+        bar.addView(row, new FrameLayout.LayoutParams(-1, -2));
+        final boolean monthMode = eventsMonthMode;
+        bar.post(new Runnable() {
+            @Override public void run() {
+                int segW = (bar.getWidth() - 2 * p) / 2;
+                if (segW <= 0) return;
+                final float targetL = p + (monthMode ? segW : 0);
+                final float targetR = targetL + segW;
+                Boolean from = segAnimFromMonth;
+                segAnimFromMonth = null;
+                if (segAnimL != null) segAnimL.cancel();
+                if (segAnimR != null) segAnimR.cancel();
+                if (from == null || from == monthMode) {
+                    ilp.leftMargin = (int) targetL;
+                    ilp.width = segW;
+                    indicator.setLayoutParams(ilp);
+                    return;
+                }
+                float fromL = p + (from ? segW : 0);
+                final float[] edges = {fromL, fromL + segW};
+                boolean movingRight = targetL > fromL;
+                // Web makeSegSpring: stiffness 280/460, damping
+                // coefficient 30 -> ratio = 30 / (2*sqrt(k)).
+                segAnimL = Spring.animate(edges[0], targetL,
+                        movingRight ? 280f : 460f,
+                        movingRight ? 0.90f : 0.70f,
+                        new Spring.Update() {
+                            @Override public void onUpdate(float v) {
+                                edges[0] = v;
+                                placeSeg(indicator, ilp, edges);
+                            }
+                        });
+                segAnimR = Spring.animate(edges[1], targetR,
+                        movingRight ? 460f : 280f,
+                        movingRight ? 0.70f : 0.90f,
+                        new Spring.Update() {
+                            @Override public void onUpdate(float v) {
+                                edges[1] = v;
+                                placeSeg(indicator, ilp, edges);
+                            }
+                        });
+            }
+        });
         return bar;
+    }
+
+    private void placeSeg(View indicator,
+                          FrameLayout.LayoutParams ilp, float[] edges) {
+        ilp.leftMargin = (int) edges[0];
+        ilp.width = Math.max(Ui.dpi(this, 10),
+                (int) (edges[1] - edges[0]));
+        indicator.setLayoutParams(ilp);
     }
 
     /** Holiday label for a date, or "" (fixed dates + 2026/2027 lunar). */
@@ -2313,7 +2546,63 @@ public class MainActivity extends Activity {
         if (monthBox != null) buildMonthContent(monthBox);
     }
 
+    /**
+     * Bounce for a tapped month date cell: scale 0.90 -> 1.08 -> 1.0
+     * (small undershoot on the way back) over 320ms. Transform only,
+     * so layout never shifts; the selected highlight is already on the
+     * cell when this runs. Re-tapping cancels the previous bounce and
+     * restarts from 0.90 instead of stacking animations.
+     */
+    private void bounceMonthCell(final View cell) {
+        if (monthBounceAnim != null) monthBounceAnim.cancel();
+        cell.setScaleX(0.90f);
+        cell.setScaleY(0.90f);
+        android.animation.Keyframe[] frames = {
+                android.animation.Keyframe.ofFloat(0f, 0.90f),
+                android.animation.Keyframe.ofFloat(0.38f, 1.08f),
+                android.animation.Keyframe.ofFloat(0.68f, 0.99f),
+                android.animation.Keyframe.ofFloat(0.86f, 1.012f),
+                android.animation.Keyframe.ofFloat(1f, 1f),
+        };
+        final android.animation.ObjectAnimator anim =
+                android.animation.ObjectAnimator.ofPropertyValuesHolder(cell,
+                        android.animation.PropertyValuesHolder.ofKeyframe(
+                                "scaleX", frames),
+                        android.animation.PropertyValuesHolder.ofKeyframe(
+                                "scaleY", frames));
+        anim.setDuration(320);
+        anim.setInterpolator(
+                new android.view.animation.AccelerateDecelerateInterpolator());
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(
+                    android.animation.Animator animation) {
+                if (monthBounceAnim == anim) {
+                    monthBounceAnim = null;
+                    monthBounceView = null;
+                    cell.setScaleX(1f);
+                    cell.setScaleY(1f);
+                }
+            }
+        });
+        monthBounceAnim = anim;
+        monthBounceView = cell;
+        anim.start();
+    }
+
+    /** Stop a running month bounce (month swipe / nav / today jump). */
+    private void cancelMonthBounce() {
+        if (monthBounceAnim != null) monthBounceAnim.cancel();
+        if (monthBounceView != null) {
+            monthBounceView.setScaleX(1f);
+            monthBounceView.setScaleY(1f);
+            monthBounceView = null;
+        }
+    }
+
     private void buildMonthContent(LinearLayout box) {
+        // Rebuilds not caused by a date tap (swipe, nav arrows, today)
+        // must not leave a bounce running on a detached cell.
+        if (monthBounceDate.isEmpty()) cancelMonthBounce();
         box.removeAllViews();
         Calendar now = Calendar.getInstance();
         String todayStr = Db.fmtDate(now);
@@ -2460,10 +2749,18 @@ public class MainActivity extends Activity {
                 return swiping[0];
             }
         };
+        // Let a bouncing cell's 1.08 overshoot draw over its neighbours
+        // instead of being clipped at the row/grid bounds.
+        gridFrame.setClipChildren(false);
+        gridFrame.setClipToPadding(false);
         LinearLayout grid = Ui.column(this);
+        grid.setClipChildren(false);
+        grid.setClipToPadding(false);
         Ui.margins(grid, this, 0, 6, 0, 0);
         for (int row = 0; row < 6; row++) {
             LinearLayout rowView = Ui.row(this);
+            rowView.setClipChildren(false);
+            rowView.setClipToPadding(false);
             rowView.setGravity(Gravity.TOP);
             for (int col = 0; col < 7; col++) {
                 final Calendar d = (Calendar) cellDate.clone();
@@ -2540,30 +2837,65 @@ public class MainActivity extends Activity {
                     cell.addView(more, Ui.lp(-1, -2));
                 }
 
+                // Hint line inside the cell, near its bottom edge.
+                final LongPressHintView cellHint =
+                        new LongPressHintView(this);
+                final boolean[] suppressCellClick = {false};
                 cell.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        if (dateStr.equals(monthSelectedDate)) return;
+                        if (suppressCellClick[0]) {
+                            suppressCellClick[0] = false;
+                            return;
+                        }
+                        if (dateStr.equals(monthSelectedDate)) {
+                            // Already selected: bounce in place, no
+                            // rebuild (no flash, list untouched).
+                            bounceMonthCell((View) v.getParent());
+                            return;
+                        }
                         monthSelectedDate = dateStr;
                         // Tapping a dimmed other-month day also
                         // brings that month into view.
                         monthYear = d.get(Calendar.YEAR);
                         monthMonth = d.get(Calendar.MONTH);
+                        // The rebuild replaces this cell; the new
+                        // selected cell plays the bounce.
+                        monthBounceDate = dateStr;
                         if (monthBox != null) buildMonthContent(monthBox);
                     }
                 });
-                cell.setOnLongClickListener(new View.OnLongClickListener() {
-                    @Override public boolean onLongClick(View v) {
+                // True long-press (650ms) like week view/web:
+                // hint line grows centre->ends inside the cell,
+                // release shrinks it back; a tap never adds.
+                attachTrueLongPress(cell, new Runnable() {
+                    @Override public void run() {
                         vibrate(22, 110);
                         monthSelectedDate = dateStr;
                         editEvent(null, dateStr);
-                        return true;
                     }
-                });
+                }, suppressCellClick, false, cellHint);
+                FrameLayout cellFrame = new FrameLayout(this);
+                cellFrame.setClipChildren(false);
+                cellFrame.setClipToPadding(false);
+                cellFrame.addView(cell,
+                        new FrameLayout.LayoutParams(-1, -1));
+                FrameLayout.LayoutParams hintLp =
+                        new FrameLayout.LayoutParams(-1, Ui.dpi(this, 8));
+                hintLp.gravity = Gravity.BOTTOM;
+                hintLp.setMargins(Ui.dpi(this, 8), 0,
+                        Ui.dpi(this, 8), Ui.dpi(this, 4));
+                cellFrame.addView(cellHint, hintLp);
+                if (dateStr.equals(monthBounceDate)) {
+                    monthBounceDate = "";
+                    // Scale is set synchronously inside, before the
+                    // first draw, so the cell never flashes at 1.0.
+                    bounceMonthCell(cellFrame);
+                }
                 LinearLayout.LayoutParams cellLp =
                         Ui.lp(0, Ui.dpi(this, cellHDp), 1);
                 cellLp.setMargins(Ui.dpi(this, 2), Ui.dpi(this, 2),
                         Ui.dpi(this, 2), Ui.dpi(this, 2));
-                rowView.addView(cell, cellLp);
+                rowView.addView(cellFrame, cellLp);
                 cellDate.add(Calendar.DAY_OF_YEAR, 1);
             }
             grid.addView(rowView);
@@ -2580,6 +2912,9 @@ public class MainActivity extends Activity {
 
         // --- selected day's event list ---
         box.addView(monthDayList(byDate.get(monthSelectedDate)));
+        // A bounce request that matched no cell must not fire on a
+        // later unrelated rebuild.
+        monthBounceDate = "";
     }
 
     private TextView monthNavButton(String label,
@@ -2995,36 +3330,66 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private Spinner spinner(LinearLayout parent, String label, String[] items, int selected) {
+    /**
+     * Segmented choice chips inside the form (v1.21(beta), replaces
+     * the native Spinner whose dropdown was a system-white box that
+     * clashed with the light-purple glass forms — user feedback on
+     * the todo priority picker). Selected = purple pill, white
+     * text; unselected = pale glass pill, dark text; no shadow,
+     * press feedback on every chip. More than four options wrap to
+     * two rows so weekday chips fit a 360dp screen with enlarged
+     * system font. Returns a one-element holder with the selected
+     * index, updated on tap.
+     */
+    private int[] chipGroup(LinearLayout parent, String label,
+                            String[] items, int selected) {
         TextView lab = Ui.label(this, label);
         Ui.margins(lab, this, 2, 14, 0, 6);
         parent.addView(lab);
-        Spinner sp = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
-                android.R.layout.simple_spinner_dropdown_item, items) {
-            @Override public View getView(int pos, View convert, ViewGroup parent) {
-                View v = super.getView(pos, convert, parent);
-                if (v instanceof TextView) {
-                    ((TextView) v).setTypeface(Fonts.regular(MainActivity.this));
-                }
-                return v;
+        final int[] holder = {
+                Math.max(0, Math.min(items.length - 1, selected))};
+        final TextView[] chips = new TextView[items.length];
+        int perRow = items.length <= 4 ? items.length
+                : (items.length + 1) / 2;
+        LinearLayout row = null;
+        for (int i = 0; i < items.length; i++) {
+            if (i % perRow == 0) {
+                row = Ui.row(this);
+                if (i > 0) Ui.margins(row, this, 0, 8, 0, 0);
+                parent.addView(row, Ui.lp(-1, -2));
             }
-            @Override public View getDropDownView(int pos, View convert,
-                                                  ViewGroup parent) {
-                View v = super.getDropDownView(pos, convert, parent);
-                if (v instanceof TextView) {
-                    ((TextView) v).setTypeface(Fonts.regular(MainActivity.this));
+            final int idx = i;
+            TextView chip = Ui.text(this, items[i], 15, Theme.INK, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setSingleLine(true);
+            chip.setPadding(Ui.dpi(this, 6), Ui.dpi(this, 10),
+                    Ui.dpi(this, 6), Ui.dpi(this, 10));
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    holder[0] = idx;
+                    paintChips(chips, holder[0]);
                 }
-                return v;
-            }
-        };
-        sp.setAdapter(adapter);
-        sp.setSelection(Math.max(0, Math.min(items.length - 1, selected)));
-        sp.setBackground(Glass.drawable(this, Theme.RADIUS_SMALL, Theme.GLASS_SOFT, false));
-        sp.setPadding(Ui.dpi(this, 10), Ui.dpi(this, 10),
-                Ui.dpi(this, 10), Ui.dpi(this, 10));
-        parent.addView(sp, Ui.lp(-1, -2));
-        return sp;
+            });
+            chips[i] = chip;
+            LinearLayout.LayoutParams lp = Ui.lp(0, -2, 1);
+            if (i % perRow > 0) lp.leftMargin = Ui.dpi(this, 8);
+            row.addView(chip, lp);
+        }
+        paintChips(chips, holder[0]);
+        return holder;
+    }
+
+    private void paintChips(TextView[] chips, int selected) {
+        for (int i = 0; i < chips.length; i++) {
+            boolean on = i == selected;
+            chips[i].setBackground(Glass.drawable(this,
+                    Theme.RADIUS_PILL,
+                    on ? Theme.PURPLE : Theme.GLASS_SOFT, on));
+            chips[i].setTextColor(on ? Color.WHITE : Theme.INK);
+            chips[i].setElevation(0f);
+            // Re-attach press feedback to the fresh background.
+            Glass.applyPressFeedback(chips[i]);
+        }
     }
 
     /** Tappable time field: wheel picker with direct-input mode. */
@@ -3166,7 +3531,7 @@ public class MainActivity extends Activity {
         box.addView(Ui.text(this, existing == null ? "添加课程" : "编辑课程",
                 22, Theme.INK, true));
         final EditText name = field(box, "课程名称", c.name, "如：高等数学");
-        final Spinner wd = spinner(box, "星期",
+        final int[] wd = chipGroup(box, "星期",
                 new String[]{"周一", "周二", "周三", "周四", "周五", "周六", "周日"},
                 c.weekday - 1);
         final int[] start = {c.startMin};
@@ -3193,7 +3558,7 @@ public class MainActivity extends Activity {
                 if (n.isEmpty()) { toast("请填写课程名称"); return; }
                 if (end[0] <= start[0]) { toast("结束时间要晚于开始时间"); return; }
                 c.name = n;
-                c.weekday = wd.getSelectedItemPosition() + 1;
+                c.weekday = wd[0] + 1;
                 c.startMin = start[0];
                 c.endMin = end[0];
                 c.room = room.getText().toString().trim();
@@ -3291,7 +3656,7 @@ public class MainActivity extends Activity {
         dateField(box, "截止日期", due);
         final int[] dueMin = {t.dueMin};
         timeField(box, "截止时间", dueMin, true);
-        final Spinner pri = spinner(box, "优先级",
+        final int[] pri = chipGroup(box, "优先级",
                 new String[]{"普通", "重要"}, t.priority);
 
         final Dialog d = glassDialog(box);
@@ -3312,7 +3677,7 @@ public class MainActivity extends Activity {
                 t.courseName = course.getText().toString().trim();
                 t.dueDate = due[0] == null ? "" : due[0];
                 t.dueMin = dueMin[0];
-                t.priority = pri.getSelectedItemPosition();
+                t.priority = pri[0];
                 t.sample = false;
                 db.saveTodo(t);
                 d.dismiss();
@@ -3325,35 +3690,147 @@ public class MainActivity extends Activity {
 // ---------- settings ----------
     // Deliberately minimal (v0.4): version, data clearing, and the
     // add-a-widget tutorial with one-tap pin buttons. Nothing else.
+
     private void buildSettings(LinearLayout page) {
         page.addView(header("设置", "Nylon Ease", null, null));
 
         // Version
         LinearLayout ver = card();
-        int verPad = Ui.dpi(this, 22);
+        int verPad = Ui.dpi(this, 14);
         ver.setPadding(verPad, verPad, verPad, verPad);
         LinearLayout verRow = Ui.row(this);
         ImageView petIcon = new ImageView(this);
         petIcon.setImageResource(R.drawable.nylon_pet_idle);
         petIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        verRow.addView(petIcon, Ui.lp(Ui.dpi(this, 72), Ui.dpi(this, 72)));
+        verRow.addView(petIcon, Ui.lp(Ui.dpi(this, 48), Ui.dpi(this, 48)));
         LinearLayout verTexts = Ui.column(this);
         // v0.8: generous breathing room between Nylon and the wordmark.
-        Ui.margins(verTexts, this, 30, 0, 0, 0);
-        verTexts.addView(Ui.brand(this, "Nylon Ease", 22, Theme.PURPLE_DEEP));
+        Ui.margins(verTexts, this, 16, 0, 0, 0);
+        // Brand + version on one line (user), website below.
+        LinearLayout titleRow = Ui.row(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(Ui.brand(this, "Nylon Ease", 19,
+                Theme.PURPLE_DEEP));
         TextView verSub = Ui.text(this,
-                "版本 " + Updater.currentVersionName(this)
-                        + " · 需 Android 14 或更高",
+                "版本 " + Updater.currentVersionName(this),
                 13, Theme.INK_SECONDARY, false);
-        Ui.margins(verSub, this, 0, 8, 0, 0);
-        verTexts.addView(verSub);
+        verSub.setSingleLine(true);
+        Ui.margins(verSub, this, 10, 0, 0, 0);
+        titleRow.addView(verSub);
+        verTexts.addView(titleRow);
+        final String webUrl = "https://nylon-ease-web.stansteria.workers.dev";
+        TextView webLink = Ui.text(this, webUrl, 13,
+                Theme.PURPLE, false);
+        webLink.setSingleLine(true);
+        webLink.setEllipsize(android.text.TextUtils
+                .TruncateAt.END);
+        webLink.setPaintFlags(webLink.getPaintFlags()
+                | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        Ui.margins(webLink, this, 0, 4, 0, 0);
+        webLink.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(webUrl)));
+                } catch (Exception e) {
+                    toast("打不开浏览器，长按可复制链接");
+                }
+            }
+        });
+        webLink.setOnLongClickListener(
+                new View.OnLongClickListener() {
+                    @Override public boolean onLongClick(View v) {
+                        android.content.ClipboardManager cm =
+                                (android.content.ClipboardManager)
+                                        getSystemService(
+                                                CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(android.content
+                                    .ClipData.newPlainText(
+                                            "Nylon Ease", webUrl));
+                            toast("链接已复制");
+                        }
+                        return true;
+                    }
+                });
+        verTexts.addView(webLink);
         verRow.addView(verTexts, Ui.lp(0, -2, 1));
         ver.addView(verRow);
         page.addView(ver);
 
+
+        // Add-a-widget tutorial + one-tap pin
+        TextView secW = Ui.label(this, "添加桌面小组件");
+        Ui.margins(secW, this, 4, 16, 0, 0);
+        page.addView(secW);
+        LinearLayout widgetCard = card();
+        widgetCard.addView(Ui.text(this,
+                "点按钮直接添加到桌面：",
+                14, Theme.INK_SECONDARY, false));
+        String[][] pinTargets = {
+                {"待办", "Widgets$TodoWidget"},
+                {"我的课程表", "Widgets$TimetableWidget"},
+                {"日程", "Widgets$ScheduleWidget"},
+                {"今日安排", "Widgets$TodayWidget"},
+                {"下一节课", "Widgets$NextWidget"},
+        };
+        // Two compact columns instead of five full-width rows.
+        for (int i = 0; i < pinTargets.length; i += 2) {
+            LinearLayout row = Ui.row(this);
+            Ui.margins(row, this, 0, 10, 0, 0);
+            for (int j = i; j < Math.min(i + 2, pinTargets.length); j++) {
+                final String[] target = pinTargets[j];
+                TextView btn = Ui.ghostButton(this,
+                        "添加「" + target[0] + "」", Theme.PURPLE);
+                btn.setTextSize(14);
+                btn.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 8),
+                        Ui.dpi(this, 8), Ui.dpi(this, 8));
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        pinWidget(target[1], "添加「" + target[0] + "」小组件");
+                    }
+                });
+                LinearLayout.LayoutParams blp = Ui.lp(0, -2, 1);
+                if (j > i) blp.leftMargin = Ui.dpi(this, 10);
+                row.addView(btn, blp);
+            }
+            if (i + 1 >= pinTargets.length) {
+                row.addView(new View(this), Ui.lp(0, 1, 1));
+            }
+            widgetCard.addView(row, Ui.lp(-1, -2));
+        }
+        TextView manual = Ui.text(this,
+                "按钮没反应时：长按桌面空白处 → 小组件 → "
+                        + "找到 Nylon Ease → 长按拖到桌面。",
+                13, Theme.INK_SECONDARY, false);
+        Ui.margins(manual, this, 0, 12, 0, 0);
+        widgetCard.addView(manual);
+        page.addView(widgetCard);
+
+        // Check for updates (GitHub Releases, v0.9)
+        TextView secU = Ui.label(this, "更新");
+        Ui.margins(secU, this, 4, 16, 0, 0);
+        page.addView(secU);
+        LinearLayout updateCard = card();
+        updateCard.addView(Ui.text(this,
+                "当前版本 " + Updater.currentVersionName(this)
+                        + "。点下面按钮自动检测 GitHub 上有没有"
+                        + "新版本，有的话下载后自动打开安装。",
+                14, Theme.INK_SECONDARY, false));
+        final TextView checkBtn = Ui.ghostButton(this, "检查更新",
+                Theme.PURPLE);
+        Ui.margins(checkBtn, this, 0, 16, 0, 0);
+        checkBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                checkForUpdate(checkBtn);
+            }
+        });
+        updateCard.addView(checkBtn, Ui.lp(-1, -2));
+        page.addView(updateCard);
+
         // Data clearing
         TextView secD = Ui.label(this, "数据");
-        Ui.margins(secD, this, 4, 22, 0, 0);
+        Ui.margins(secD, this, 4, 16, 0, 0);
         page.addView(secD);
         LinearLayout data = card();
         if (db.hasSampleData()) {
@@ -3385,69 +3862,9 @@ public class MainActivity extends Activity {
         data.addView(clearAll, Ui.lp(-1, -2));
         page.addView(data);
 
-        // Add-a-widget tutorial + one-tap pin
-        TextView secW = Ui.label(this, "添加桌面小组件");
-        Ui.margins(secW, this, 4, 22, 0, 0);
-        page.addView(secW);
-        LinearLayout widgetCard = card();
-        widgetCard.addView(Ui.text(this,
-                "点下面的按钮，可以直接把小组件添加到桌面，"
-                        + "不用去小组件列表里翻找：",
-                14, Theme.INK_SECONDARY, false));
-        String[][] pinTargets = {
-                {"添加「待办」小组件", "Widgets$TodoWidget"},
-                {"添加「我的课程表」小组件", "Widgets$TimetableWidget"},
-                {"添加「日程」小组件", "Widgets$ScheduleWidget"},
-                {"添加「今日安排」小组件", "Widgets$TodayWidget"},
-                {"添加「下一节课」小组件", "Widgets$NextWidget"},
-        };
-        for (final String[] target : pinTargets) {
-            TextView btn = Ui.ghostButton(this, target[0], Theme.PURPLE);
-            Ui.margins(btn, this, 0, 16, 0, 0);
-            btn.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    pinWidget(target[1], target[0]);
-                }
-            });
-            widgetCard.addView(btn, Ui.lp(-1, -2));
-        }
-        TextView manual = Ui.text(this,
-                "如果点按钮没有反应（部分桌面不支持一键添加），"
-                        + "也可以手动添加：\n"
-                        + "1. 长按桌面空白处\n"
-                        + "2. 点「小组件」或「窗口小工具」\n"
-                        + "3. 找到 Nylon Ease，里面有待办、我的课程表、"
-                        + "日程、今日安排、下一节课\n"
-                        + "4. 长按想要的小组件，拖到桌面松手",
-                14, Theme.INK_SECONDARY, false);
-        Ui.margins(manual, this, 0, 20, 0, 0);
-        widgetCard.addView(manual);
-        page.addView(widgetCard);
-
-        // Check for updates (GitHub Releases, v0.9)
-        TextView secU = Ui.label(this, "更新");
-        Ui.margins(secU, this, 4, 26, 0, 0);
-        page.addView(secU);
-        LinearLayout updateCard = card();
-        updateCard.addView(Ui.text(this,
-                "当前版本 " + Updater.currentVersionName(this)
-                        + "。点下面按钮自动检测 GitHub 上有没有"
-                        + "新版本，有的话下载后自动打开安装。",
-                14, Theme.INK_SECONDARY, false));
-        final TextView checkBtn = Ui.ghostButton(this, "检查更新",
-                Theme.PURPLE);
-        Ui.margins(checkBtn, this, 0, 16, 0, 0);
-        checkBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                checkForUpdate(checkBtn);
-            }
-        });
-        updateCard.addView(checkBtn, Ui.lp(-1, -2));
-        page.addView(updateCard);
-
         // About the author (v0.9)
         TextView secA = Ui.label(this, "作者");
-        Ui.margins(secA, this, 4, 26, 0, 0);
+        Ui.margins(secA, this, 4, 16, 0, 0);
         page.addView(secA);
         LinearLayout authorCard = card();
         LinearLayout authorRow = Ui.row(this);
@@ -3853,6 +4270,10 @@ public class MainActivity extends Activity {
                                    final String rawText, final int blockCount) {
         LinearLayout box = Ui.column(this);
         box.addView(Ui.text(this, "识别结果", 22, Theme.INK, true));
+        boolean allLow = !candidates.isEmpty();
+        for (TimetableParser.Candidate cand : candidates) {
+            if (cand.confidence >= 50) allLow = false;
+        }
         TextView sub = Ui.text(this, candidates.isEmpty()
                 ? "没有识别出课程。可以查看识别原文核对，换一张更清晰、"
                         + "包含星期和时间的课表截图再试，或手动添加。"
@@ -3861,14 +4282,27 @@ public class MainActivity extends Activity {
                                 ? "（定位到 " + blockCount + " 个课程色块）" : "")
                         + "，已按星期和时间排序。勾选要导入的，"
                         + "点任意一门可修改；标「待确认」的请重点核对。"
-                        + "导入后将替换之前导入的课表，"
-                        + "手动添加的课程会保留。",
+                        + (allLow
+                                ? "这批识别把握都偏低，已默认不勾选，"
+                                        + "请核对后手动勾选。"
+                                : ""),
                 14, Theme.INK_SECONDARY, false);
         Ui.margins(sub, this, 0, 8, 0, 0);
         box.addView(sub);
 
+        final int[] importMode = chipGroup(box, "导入方式",
+                new String[]{"替换旧课表", "追加导入"}, 0);
+        TextView modeHint = Ui.text(this,
+                "替换：删掉之前导入的课，手动添加的保留；"
+                        + "追加：不删旧课，直接加进去。",
+                13, Theme.INK_SECONDARY, false);
+        Ui.margins(modeHint, this, 2, 8, 0, 0);
+        box.addView(modeHint);
+
         final List<CheckBox> checks = new ArrayList<>();
         final List<Db.Course> courses = new ArrayList<>();
+        final LinearLayout rowsBox = Ui.column(this);
+        box.addView(rowsBox, Ui.lp(-1, -2));
         for (int i = 0; i < candidates.size(); i++) {
             TimetableParser.Candidate cand = candidates.get(i);
             Db.Course c = new Db.Course();
@@ -3881,37 +4315,11 @@ public class MainActivity extends Activity {
             c.weeks = cand.weeks;
             c.imported = true;
             c.colorIndex = i % Theme.COURSE_COLORS.length;
-            courses.add(c);
-
-            LinearLayout row = Ui.row(this);
-            row.setBackground(Ui.glass(this, Theme.RADIUS_SMALL,
-                    Theme.GLASS_SOFT));
-            row.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 10),
-                    Ui.dpi(this, 12), Ui.dpi(this, 10));
-            Ui.margins(row, this, 0, 10, 0, 0);
-            CheckBox cb = new CheckBox(this);
-            cb.setTypeface(Fonts.regular(this));
-            cb.setChecked(cand.confidence >= 50);
-            checks.add(cb);
-            row.addView(cb, Ui.lp(-2, -2));
-            final TextView label = Ui.text(this,
-                    courseSummary(c) + candidateWarning(cand),
-                    15, Theme.INK, false);
-            Ui.margins(label, this, 8, 0, 0, 0);
-            row.addView(label, Ui.lp(0, -2, 1));
-            final int idx = i;
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    editCourse(courses.get(idx),
-                            new java.util.function.Consumer<Db.Course>() {
-                                @Override public void accept(Db.Course edited) {
-                                    courses.set(idx, edited);
-                                    label.setText(courseSummary(edited));
-                                }
-                            });
-                }
-            });
-            box.addView(row, Ui.lp(-1, -2));
+            // Low-confidence candidates stay unchecked, even when
+            // every candidate is low: never auto-select a batch the
+            // recognizer itself distrusts into a replacing import.
+            addImportCandidateRow(rowsBox, courses, checks, c,
+                    cand.confidence >= 50, candidateWarning(cand));
         }
 
         final TextView rawView = Ui.text(this, rawText == null ? "" : rawText,
@@ -3923,13 +4331,25 @@ public class MainActivity extends Activity {
                 Ui.dpi(this, 12), Ui.dpi(this, 10));
         Ui.margins(rawView, this, 0, 12, 0, 0);
 
-        final Dialog[] previewRef = new Dialog[1];
         TextView manualBtn = Ui.ghostButton(this, "手动添加一门课程", Theme.ACCENT);
         Ui.margins(manualBtn, this, 0, 16, 0, 0);
         manualBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (previewRef[0] != null) previewRef[0].dismiss();
-                editCourse(null, null);
+                // Keep the preview (and every edit/check in it) alive:
+                // the补录 course joins the candidate list and is
+                // imported together with the rest.
+                editCourse(null,
+                        new java.util.function.Consumer<Db.Course>() {
+                            @Override public void accept(Db.Course added) {
+                                added.imported = true;
+                                added.colorIndex = courses.size()
+                                        % Theme.COURSE_COLORS.length;
+                                addImportCandidateRow(rowsBox, courses,
+                                        checks, added, true,
+                                        "\n手动补录");
+                                toast("已加入候选列表，导入时一起导入");
+                            }
+                        });
             }
         });
         box.addView(manualBtn, Ui.lp(-1, -2));
@@ -3946,17 +4366,9 @@ public class MainActivity extends Activity {
         box.addView(rawView, Ui.lp(-1, -2));
 
         final Dialog d = glassDialog(box);
-        previewRef[0] = d;
-        // If every candidate is low-confidence, none would be checked
-        // and tapping import silently did nothing. Default to all.
-        boolean anyChecked = false;
-        for (CheckBox cb : checks) if (cb.isChecked()) anyChecked = true;
-        if (!anyChecked) for (CheckBox cb : checks) cb.setChecked(true);
-
-        formButtons(box, d, candidates.isEmpty() ? "知道了" : "导入所选课程",
+        formButtons(box, d, "导入所选课程",
                 new Runnable() {
                     @Override public void run() {
-                        if (courses.isEmpty()) { d.dismiss(); return; }
                         List<Db.Course> selected = new ArrayList<>();
                         for (int i = 0; i < courses.size(); i++) {
                             if (checks.get(i).isChecked()) {
@@ -3967,12 +4379,19 @@ public class MainActivity extends Activity {
                             toast("没有勾选课程，旧课表未改动");
                             return; // keep preview open
                         }
+                        boolean append = importMode[0] == 1;
                         try {
-                            // One transaction: new rows in first, old
-                            // imported rows deleted only on success.
-                            int n = db.replaceImportedCourses(selected);
+                            // One transaction either way: replace
+                            // inserts first and deletes old imported
+                            // rows only on success; append deletes
+                            // nothing. Failure rolls back untouched.
+                            int n = append
+                                    ? db.appendImportedCourses(selected)
+                                    : db.replaceImportedCourses(selected);
                             d.dismiss();
-                            toast("已导入 " + n + " 门课程，旧课表已替换");
+                            toast(append
+                                    ? "已追加导入 " + n + " 门课程"
+                                    : "已导入 " + n + " 门课程，旧课表已替换");
                             currentTab = TAB_TABLE;
                             changed();
                         } catch (Exception e) {
@@ -3982,6 +4401,43 @@ public class MainActivity extends Activity {
                     }
                 }, null);
         d.show();
+    }
+
+    /** One candidate row in the import preview; manual补录 reuses it. */
+    private void addImportCandidateRow(LinearLayout rowsBox,
+                                       final List<Db.Course> courses,
+                                       List<CheckBox> checks,
+                                       Db.Course c, boolean checked,
+                                       String warning) {
+        final int idx = courses.size();
+        courses.add(c);
+        LinearLayout row = Ui.row(this);
+        row.setBackground(Ui.glass(this, Theme.RADIUS_SMALL,
+                Theme.GLASS_SOFT));
+        row.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 10),
+                Ui.dpi(this, 12), Ui.dpi(this, 10));
+        Ui.margins(row, this, 0, 10, 0, 0);
+        CheckBox cb = new CheckBox(this);
+        cb.setTypeface(Fonts.regular(this));
+        cb.setChecked(checked);
+        checks.add(cb);
+        row.addView(cb, Ui.lp(-2, -2));
+        final TextView label = Ui.text(this,
+                courseSummary(c) + warning, 15, Theme.INK, false);
+        Ui.margins(label, this, 8, 0, 0, 0);
+        row.addView(label, Ui.lp(0, -2, 1));
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                editCourse(courses.get(idx),
+                        new java.util.function.Consumer<Db.Course>() {
+                            @Override public void accept(Db.Course edited) {
+                                courses.set(idx, edited);
+                                label.setText(courseSummary(edited));
+                            }
+                        });
+            }
+        });
+        rowsBox.addView(row, Ui.lp(-1, -2));
     }
 
     private String candidateWarning(TimetableParser.Candidate cand) {

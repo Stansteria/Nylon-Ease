@@ -43,6 +43,7 @@ def main():
         if ti not in used_t and ci not in used_c:
             used_t.add(ti); used_c.add(ci); match[ti] = ci
     time_ok = name_ok = room_ok = 0
+    time_exact = name_exact = room_exact = 0
     for ti, ci in match.items():
         t, c = truth[ti], cands[ci]
         if abs(mins(c[2]) - mins(t[2])) <= 10 and abs(mins(c[3]) - mins(t[3])) <= 15:
@@ -51,9 +52,17 @@ def main():
             name_ok += 1
         if norm(t[4]) in norm(c[4]):
             room_ok += 1
+        if mins(c[2]) == mins(t[2]) and mins(c[3]) == mins(t[3]):
+            time_exact += 1
+        if norm(t[0]) == norm(c[0]):
+            name_exact += 1
+        if norm(t[4]) == norm(c[4]):
+            room_exact += 1
+    m = len(match)
     print(f"{fixture}: expected={len(truth)} detected={len(cands)} "
-          f"matched={len(match)} time_ok={time_ok} name_ok={name_ok} "
-          f"room_ok={room_ok}")
+          f"matched={m} time_exact={time_exact}/{m} time_tol={time_ok}/{m} "
+          f"name_exact={name_exact}/{m} name_tol={name_ok}/{m} "
+          f"room_exact={room_exact}/{m} room_tol={room_ok}/{m}")
     if verbose:
         for ti, t in enumerate(truth):
             if ti not in match:

@@ -35,5 +35,21 @@ public final class ImportReplacer {
         return newIds.size();
     }
 
+    /** Append mode: insert every new course, delete nothing. */
+    public static <T> int append(List<T> items, Ops<T> ops) {
+        if (items == null || items.isEmpty()) {
+            throw new IllegalArgumentException("没有要导入的课程");
+        }
+        int n = 0;
+        for (T item : items) {
+            long id = ops.insert(item);
+            if (id <= 0) {
+                throw new IllegalStateException("课程写入失败");
+            }
+            n++;
+        }
+        return n;
+    }
+
     private ImportReplacer() { }
 }

@@ -57,4 +57,5 @@ curl -H "Authorization: Bearer <你的STATS_SECRET>" \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/ping` | App 上报 `{id, appVersion, platform}`，id 必须是 UUID |
-| GET | `/stats` | 需 `Authorization: Bearer <STATS_SECRET>`，返回汇总 |
+| POST | `/view` | 网页匿名浏览计数 `{standalone}`，仅限网页版域名；只计数不存身份/IP，主屏幕打开单独计 |
+| GET | `/stats` | 需 `Authorization: Bearer <STATS_SECRET>`，返回汇总（含 `webViews` 总/今日/主屏幕打开数） |

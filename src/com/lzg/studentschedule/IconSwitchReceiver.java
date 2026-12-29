@@ -19,6 +19,12 @@ import android.content.Intent;
 public final class IconSwitchReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context ctx, Intent intent) {
         String action = intent == null ? null : intent.getAction();
+        if ("com.lzg.studentschedule.ICON_REASSERT".equals(action)) {
+            // +30s launcher-cache nudge after a period switch:
+            // force-write the (already correct) alias once more.
+            IconSwitcher.reassert(ctx);
+            return;
+        }
         boolean systemTrigger = action != null
                 && !"com.lzg.studentschedule.ICON_SWITCH".equals(action);
         IconSwitcher.applyAndSchedule(ctx, systemTrigger);

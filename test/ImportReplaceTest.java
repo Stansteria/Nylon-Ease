@@ -69,6 +69,25 @@ public class ImportReplaceTest {
         check(threw && empty.log.isEmpty(),
                 "empty import rejected, store untouched");
 
+        // Append mode: inserts only, never deletes old courses.
+        FakeStore app = new FakeStore();
+        int an = ImportReplacer.append(Arrays.asList("D", "E"), app);
+        check(an == 2, "append returns count");
+        check(app.log.size() == 2
+                && app.log.stream().noneMatch(s -> s.startsWith("deleteOld")),
+                "append never deletes old timetable");
+
+        // Append insert failure throws (caller rolls back).
+        FakeStore appBad = new FakeStore();
+        appBad.failAt = 0;
+        threw = false;
+        try {
+            ImportReplacer.append(Arrays.asList("D"), appBad);
+        } catch (IllegalStateException e) {
+            threw = true;
+        }
+        check(threw, "append insert failure throws");
+
         System.out.println("ImportReplaceTest: " + passed + " passed");
     }
 }

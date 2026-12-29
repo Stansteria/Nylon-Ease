@@ -145,6 +145,7 @@
             android:directBootAware="true">
             <intent-filter>
                 <action android:name="com.lzg.studentschedule.ICON_SWITCH" />
+                <action android:name="com.lzg.studentschedule.ICON_REASSERT" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
@@ -217,6 +218,14 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_timetable_info" />
         </receiver>
+
+        <!-- Independent icon-calibration chain (v1.21(beta)):
+             persisted 15-min periodic job, self-heals a boundary
+             alarm swallowed by an OEM battery saver. -->
+        <service
+            android:name=".IconJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Scrollable widget lists (日程 / 课程表, v0.9) -->
         <service
